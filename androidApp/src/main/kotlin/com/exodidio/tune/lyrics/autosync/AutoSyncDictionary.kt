@@ -116,7 +116,7 @@ internal object AutoSyncDictionary {
         AutoSyncTrace.log(context, "dictionary download resumeFrom=$resumeAt")
         val request = Request.Builder()
             .url(URL_BASE)
-            .header("User-Agent", "Tune-Android")
+            .header("User-Agent", "Trove-Android")
             .apply { if (resumeAt > 0L) header("Range", "bytes=$resumeAt-") }
             .get()
             .build()

@@ -24,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -41,7 +42,9 @@ import java.time.LocalDate
 import com.exodidio.tune.R
 import com.exodidio.tune.ui.components.DiscCard
 import com.exodidio.tune.ui.components.MaterialSymbols
+import com.exodidio.tune.ui.components.ReportLazyListHeaderScroll
 import com.exodidio.tune.ui.components.TrackRow
+import com.exodidio.tune.ui.components.TuneScrollablePageTitle
 import com.exodidio.tune.ui.components.formatFileSize
 import com.exodidio.tune.ui.theme.LocalTuneColors
 
@@ -57,9 +60,16 @@ internal fun InsightContent(
     modifier: Modifier = Modifier,
     onReportYearSelected: (Int) -> Unit = {},
     onFootprintClick: (String) -> Unit = onTrackClick,
+    headerTitle: String = stringResource(R.string.destination_insight),
 ) {
     var expandedTracks by rememberSaveable { mutableStateOf(false) }
     var expandedFootprints by rememberSaveable { mutableStateOf(false) }
+    var titleHeightPx by remember { mutableIntStateOf(0) }
+    ReportLazyListHeaderScroll(
+        listState = listState,
+        titleHeightPx = { titleHeightPx },
+        hasTitle = true,
+    )
     val visibleTracks = if (expandedTracks) state.listening.topTracks else state.listening.topTracks.take(5)
     LazyColumn(
         modifier = modifier.testTag("insight-page"),
@@ -67,6 +77,19 @@ internal fun InsightContent(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
+        item(key = "insight_title", contentType = "page_title") {
+            TuneScrollablePageTitle(
+                title = headerTitle,
+                scrollOffsetPx = {
+                    if (listState.firstVisibleItemIndex == 0) {
+                        listState.firstVisibleItemScrollOffset.toFloat()
+                    } else {
+                        Float.MAX_VALUE
+                    }
+                },
+                onHeightPxChanged = { titleHeightPx = it },
+            )
+        }
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 SectionHeader(R.string.insight_library_section, Modifier.weight(1f))
@@ -145,6 +168,7 @@ internal fun InsightContent(
                             modifier = Modifier.size(112.dp, 168.dp),
                             fallbackSymbol = MaterialSymbols.People,
                             onClick = { onArtistClick(artist.id) },
+                            zoomKey = "artist-cover:${artist.id}",
                         )
                     }
                 }

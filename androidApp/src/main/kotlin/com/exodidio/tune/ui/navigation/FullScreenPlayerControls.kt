@@ -38,12 +38,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -110,7 +112,7 @@ internal const val FullScreenPlayerQualityBadgeTestTag = "full_screen_player_qua
 internal const val FullScreenPlayerElapsedTimeTestTag = "full_screen_player_elapsed_time"
 internal const val FullScreenPlayerDurationTestTag = "full_screen_player_duration"
 private const val SeekConfirmationToleranceMs = 450L
-private const val SeekConfirmationTimeoutMs = 900L
+private const val SeekConfirmationTimeoutMs = 2_000L
 
 internal enum class FullScreenPlayerPanel { Lyrics, Queue }
 
@@ -131,7 +133,8 @@ internal fun hasConfirmedSeekPosition(
 @Composable
 internal fun FullScreenPlayerControls(
     trackId: String,
-    currentPositionMs: Long,
+    /** 高频播放位置：只在进度条/时间文本叶子读取，避免整组控件随 tick 重组。 */
+    position: State<Long>,
     durationMs: Long,
     displayedDurationMs: Long?,
     isPreparing: Boolean,
@@ -173,16 +176,19 @@ internal fun FullScreenPlayerControls(
     var qualityDialogVisible by remember(trackId) { mutableStateOf(false) }
     var queueBadgeVisible by remember { mutableStateOf(true) }
 
-    LaunchedEffect(currentPositionMs, durationMs, awaitingSeekConfirmation) {
+    LaunchedEffect(awaitingSeekConfirmation, durationMs) {
         val fraction = pendingSeekFraction
-        if (awaitingSeekConfirmation && fraction != null && hasConfirmedSeekPosition(fraction, currentPositionMs, durationMs)) {
-            pendingSeekFraction = null
-            awaitingSeekConfirmation = false
-            onSeekConfirmed()
+        if (!awaitingSeekConfirmation || fraction == null) return@LaunchedEffect
+        snapshotFlow { position.value }.collect { positionMs ->
+            if (hasConfirmedSeekPosition(fraction, positionMs, durationMs)) {
+                pendingSeekFraction = null
+                awaitingSeekConfirmation = false
+                onSeekConfirmed()
+            }
         }
     }
-    LaunchedEffect(awaitingSeekConfirmation, pendingSeekFraction) {
-        if (awaitingSeekConfirmation && pendingSeekFraction != null) {
+    LaunchedEffect(awaitingSeekConfirmation, pendingSeekFraction, isBuffering, isPreparing) {
+        if (awaitingSeekConfirmation && pendingSeekFraction != null && !isBuffering && !isPreparing) {
             delay(SeekConfirmationTimeoutMs)
             pendingSeekFraction = null
             awaitingSeekConfirmation = false
@@ -254,7 +260,7 @@ internal fun FullScreenPlayerControls(
                     }
                 }
                 TuneTrackSlider(
-                    value = pendingSeekFraction ?: if (durationMs > 0) currentPositionMs.toFloat() / durationMs else 0f,
+                    value = pendingSeekFraction ?: if (durationMs > 0) position.value.toFloat() / durationMs else 0f,
                     onValueChange = {
                         awaitingSeekConfirmation = false
                         pendingSeekFraction = it
@@ -280,7 +286,7 @@ internal fun FullScreenPlayerControls(
                 )
                 Box(Modifier.fillMaxWidth()) {
                     Text(
-                        text = formatPlaybackTime(pendingSeekFraction?.let { (durationMs * it).toLong() } ?: currentPositionMs),
+                        text = formatPlaybackTime(pendingSeekFraction?.let { (durationMs * it).toLong() } ?: position.value),
                         color = seekLabelColor,
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.align(Alignment.CenterStart).offset(x = -seekOffset, y = (-12).dp + seekOffset)

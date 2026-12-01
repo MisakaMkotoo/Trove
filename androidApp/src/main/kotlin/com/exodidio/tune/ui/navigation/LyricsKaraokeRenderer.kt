@@ -34,9 +34,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
@@ -108,19 +107,23 @@ internal fun stepLyricClock(
     return clock.currentMs
 }
 
-/** 播放位置插值时钟：200ms 的进度 tick 之间按帧补齐，抗抖动单调不回退，暂停即冻结。 */
+/**
+ * 播放位置插值时钟：200ms 的进度 tick 之间按帧补齐，抗抖动单调不回退，暂停即冻结。
+ * 位置通过 provider 读取，不进入组合参数，tick 不会触发调用方重组。
+ */
 @Composable
 internal fun rememberLyricClock(
-    positionMs: Long,
+    positionProvider: () -> Long,
+    initialPositionMs: Long,
     isPlaying: Boolean,
     trackKey: Any? = Unit,
 ): State<Long> {
-    val state = remember(trackKey) { mutableLongStateOf(positionMs) }
-    val latestPosition = rememberUpdatedState(positionMs)
+    val state = remember(trackKey) { mutableLongStateOf(initialPositionMs) }
+    val latestPosition = rememberUpdatedState(positionProvider)
     val latestPlaying = rememberUpdatedState(isPlaying)
     // 常驻单循环：200ms tick 只更新基准，不重启循环，避免每秒周期性掉帧。
     LaunchedEffect(trackKey) {
-        val initial = latestPosition.value
+        val initial = initialPositionMs
         val clock = LyricClockState(
             lastTick = initial,
             base = initial,
@@ -131,7 +134,7 @@ internal fun rememberLyricClock(
             val frame = withFrameNanos { it }
             state.longValue = stepLyricClock(
                 clock = clock,
-                tick = latestPosition.value,
+                tick = latestPosition.value(),
                 isPlaying = latestPlaying.value,
                 frameNs = frame,
             )
@@ -233,6 +236,7 @@ private fun WordKaraokeLine(
         }
         val dimAlpha = (255 * rowAlpha * 0.26f).roundToInt().coerceIn(0, 255)
         val brightAlpha = (255 * rowAlpha).roundToInt().coerceIn(0, 255)
+        val lineBitmap = layout.lineBitmap
         layout.items.forEach { item ->
             val duration = item.durationMs.coerceAtLeast(1L)
             val start = item.word.startMs
@@ -246,30 +250,52 @@ private fun WordKaraokeLine(
             }
             val liftFactor = (liftProgress + sin(Math.PI.toFloat() * liftProgress)).coerceIn(0f, 2f)
             val top = if (filled) item.top - liftPx * liftFactor else item.top
-            paint.alpha = dimAlpha
-            native.drawBitmap(item.bitmap, item.x, top, paint)
+            drawClippedLine(
+                native, paint, lineBitmap, dimAlpha,
+                item.x, top, item.width, item.height, top - item.top,
+            )
             when {
                 !filled -> Unit
-                completed -> {
-                    paint.alpha = brightAlpha
-                    native.drawBitmap(item.bitmap, item.x, top, paint)
-                }
+                completed -> drawClippedLine(
+                    native, paint, lineBitmap, brightAlpha,
+                    item.x, top, item.width, item.height, top - item.top,
+                )
                 else -> {
                     val progress = ((positionMs - start).toFloat() / duration).coerceIn(0f, 1f)
                     val fadeWidth = (item.height * 0.5f).coerceAtLeast(1f)
                     val fadeStart = item.x + (item.width + fadeWidth) * progress - fadeWidth
                     val fadeEnd = fadeStart + fadeWidth
-                    drawMaskedWord(native, paint, item, top, fadeStart, fadeEnd, brightAlpha)
+                    drawMaskedWord(native, paint, lineBitmap, item, top, fadeStart, fadeEnd, brightAlpha)
                 }
             }
         }
     }
 }
 
+/** 把整行位图按词的矩形区间裁切后绘制；dy 为抬升后相对整行坐标的纵向偏移。 */
+private fun drawClippedLine(
+    native: android.graphics.Canvas,
+    paint: android.graphics.Paint,
+    lineBitmap: android.graphics.Bitmap,
+    alpha: Int,
+    left: Float,
+    top: Float,
+    width: Float,
+    height: Float,
+    dy: Float,
+) {
+    val save = native.save()
+    native.clipRect(left, top, left + width, top + height)
+    paint.alpha = alpha
+    native.drawBitmap(lineBitmap, 0f, dy, paint)
+    native.restoreToCount(save)
+}
+
 /** 用整行统一的全局渐变给单个词上亮色；渐变位置换算到词内坐标，超出部分自然饱和。 */
 private fun drawMaskedWord(
     native: android.graphics.Canvas,
     paint: android.graphics.Paint,
+    lineBitmap: android.graphics.Bitmap,
     item: KaraokeWordItem,
     top: Float,
     fadeStart: Float,
@@ -279,41 +305,50 @@ private fun drawMaskedWord(
     val startFraction = ((fadeStart - item.x) / item.width).coerceIn(0f, 1f)
     val endFraction = ((fadeEnd - item.x) / item.width).coerceIn(0f, 1f)
     if (endFraction <= startFraction) return
-    val layer = native.saveLayer(item.x, top, item.x + item.width, top + item.height, null)
+    val left = item.x
+    val right = item.x + item.width
+    val layer = native.saveLayer(left, top, right, top + item.height, null)
+    native.clipRect(left, top, right, top + item.height)
     paint.alpha = brightAlpha
-    native.drawBitmap(item.bitmap, item.x, top, paint)
+    native.drawBitmap(lineBitmap, 0f, top - item.top, paint)
     val maskPaint = android.graphics.Paint().apply {
         xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
         shader = android.graphics.LinearGradient(
-            item.x,
+            left,
             0f,
-            item.x + item.width,
+            right,
             0f,
             intArrayOf(0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt(), 0x00FFFFFF, 0x00FFFFFF),
             floatArrayOf(0f, startFraction, endFraction, 1f),
             android.graphics.Shader.TileMode.CLAMP,
         )
     }
-    native.drawRect(item.x, top, item.x + item.width, top + item.height, maskPaint)
+    native.drawRect(left, top, right, top + item.height, maskPaint)
     native.restoreToCount(layer)
 }
 
 private data class KaraokeWordItem(
     val word: PlayerLyricWord,
-    val bitmap: android.graphics.Bitmap,
+    /** 词在整行排版中的水平区间（含行首/行尾标点压缩后的真实位置）。 */
     val x: Float,
+    /** 词所在行的行顶（整行排版坐标）。 */
     val top: Float,
     val width: Float,
     val height: Float,
     val durationMs: Long,
 )
 
-private data class KaraokeWordLayout(val items: List<KaraokeWordItem>, val heightPx: Int)
+private data class KaraokeWordLayout(
+    val items: List<KaraokeWordItem>,
+    val heightPx: Int,
+    /** 整行一次排版渲染出的位图；逐词只按区间裁切绘制，保证字形度量与位置同源。 */
+    val lineBitmap: android.graphics.Bitmap,
+)
 
 /**
- * 整行一次排版决定换行，词的位置从这份排版结果里取。
- * 聚焦态（逐字位图）与 非聚焦态（Text）因此共用同一套换行规则，
- * 升出焦点时不会再突然换行或跳位置。
+ * 整行一次排版决定换行，词的位置和字形都从这份排版结果里取。
+ * 聚焦态（整行位图按词裁切）与 非聚焦态（Text）因此共用同一套排版，
+ * 行首/行尾标点压缩不会让括号在聚焦态左右偏移。
  */
 private fun layoutKaraokeWords(
     words: List<PlayerLyricWord>,
@@ -334,7 +369,14 @@ private fun layoutKaraokeWords(
         style = boldStyle,
         constraints = Constraints(maxWidth = width),
     )
-    val offsetX = if (alignEnd) (width - paragraph.size.width).coerceAtLeast(0).toFloat() else 0f
+    val bitmapWidth = paragraph.size.width.coerceAtLeast(1)
+    val bitmapHeight = paragraph.size.height.coerceAtLeast(1)
+    val lineBitmap = android.graphics.Bitmap.createBitmap(
+        bitmapWidth,
+        bitmapHeight,
+        android.graphics.Bitmap.Config.ARGB_8888,
+    )
+    paragraph.multiParagraph.paint(androidx.compose.ui.graphics.Canvas(lineBitmap.asImageBitmap()))
     val items = ArrayList<KaraokeWordItem>(words.size)
     var cursor = 0
     words.forEachIndexed { index, word ->
@@ -363,31 +405,21 @@ private fun layoutKaraokeWords(
             val segmentStart = maxOf(start, paragraph.getLineStart(lineIndex))
             val segmentEnd = minOf(end, paragraph.getLineEnd(lineIndex, visibleEnd = false))
             if (segmentEnd <= segmentStart) continue
-            val segmentText = lineText.substring(segmentStart, segmentEnd)
-            if (segmentText.isBlank()) continue
-            val segment = measurer.measure(
-                AnnotatedString(segmentText),
-                style = boldStyle,
-                constraints = Constraints(),
-            )
-            val segmentTop = paragraph.getLineBaseline(lineIndex) - segment.getLineBaseline(0)
-            val imageBitmap = ImageBitmap(
-                segment.size.width.coerceAtLeast(1),
-                segment.size.height.coerceAtLeast(1),
-            )
-            segment.multiParagraph.paint(androidx.compose.ui.graphics.Canvas(imageBitmap))
+            if (lineText.substring(segmentStart, segmentEnd).isBlank()) continue
+            val left = paragraph.getBoundingBox(segmentStart).left
+            val right = paragraph.getBoundingBox(segmentEnd - 1).right
+            if (right <= left) continue
             items += KaraokeWordItem(
                 word = word,
-                bitmap = imageBitmap.asAndroidBitmap(),
-                x = paragraph.getBoundingBox(segmentStart).left + offsetX,
-                top = segmentTop,
-                width = segment.size.width.toFloat(),
-                height = segment.size.height.toFloat(),
+                x = left,
+                top = paragraph.getLineTop(lineIndex),
+                width = right - left,
+                height = paragraph.getLineBottom(lineIndex) - paragraph.getLineTop(lineIndex),
                 durationMs = effectiveDuration,
             )
         }
     }
-    return KaraokeWordLayout(items, paragraph.size.height.coerceAtLeast(1))
+    return KaraokeWordLayout(items, paragraph.size.height.coerceAtLeast(1), lineBitmap)
 }
 
 internal fun smoothStep(value: Float): Float {

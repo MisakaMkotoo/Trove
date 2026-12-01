@@ -37,15 +37,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -107,6 +112,15 @@ internal object ArtworkThumbnailCache {
         null
     }
 
+    fun findAnyCached(absolutePath: String): ImageBitmap? {
+        if (absolutePath.isBlank() || backing == null) return null
+        val sizes = intArrayOf(48, 120, 128, 240, 320, 400, 480, 600, 800, 960)
+        for (size in sizes) {
+            get(cacheKey(absolutePath, size))?.let { return it }
+        }
+        return null
+    }
+
     fun put(key: String, value: ImageBitmap) {
         try {
             backing?.put(key, value)
@@ -124,6 +138,10 @@ internal object ArtworkThumbnailCache {
                     val loaded = loader()
                     if (loaded != null) {
                         put(key, loaded)
+                        val separator = key.lastIndexOf(':')
+                        if (separator > 0) {
+                            prewarmDominantColorFromBitmap(key.substring(0, separator), loaded)
+                        }
                     } else {
                         inFlight.remove(key)
                     }
@@ -166,23 +184,7 @@ internal fun rememberArtworkThumbnail(
         }
         val loaded = runCatching {
             ArtworkThumbnailCache.loadOrAwait(cacheKey) {
-                val file = File(absolutePath)
-                if (!file.isFile) return@loadOrAwait null
-                runCatching {
-                    val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeFile(file.absolutePath, boundsOptions)
-                    var sampleSize = 1
-                    while (boundsOptions.outWidth / (sampleSize * 2) >= targetPx &&
-                        boundsOptions.outHeight / (sampleSize * 2) >= targetPx
-                    ) {
-                        sampleSize *= 2
-                    }
-                    val decodeOptions = BitmapFactory.Options().apply {
-                        inSampleSize = sampleSize
-                        inPreferredConfig = Bitmap.Config.RGB_565
-                    }
-                    BitmapFactory.decodeFile(file.absolutePath, decodeOptions)?.asImageBitmap()
-                }.getOrNull()
+                decodeArtworkThumbnail(File(absolutePath), targetPx)
             }.await()
         }.getOrNull()
         if (loaded != null) {
@@ -191,6 +193,44 @@ internal fun rememberArtworkThumbnail(
     }
     return bitmap
 }
+
+/** 按固定采样规则解码缩略图；预览装配与预热共用同一套尺寸规则，保证缓存键一致。 */
+internal fun decodeArtworkThumbnail(file: File, targetPx: Int): ImageBitmap? {
+    if (!file.isFile) return null
+    return runCatching {
+        val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, boundsOptions)
+        var sampleSize = 1
+        while (boundsOptions.outWidth / (sampleSize * 2) >= targetPx &&
+            boundsOptions.outHeight / (sampleSize * 2) >= targetPx
+        ) {
+            sampleSize *= 2
+        }
+        val decodeOptions = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        BitmapFactory.decodeFile(file.absolutePath, decodeOptions)?.asImageBitmap()
+    }.getOrNull()
+}
+
+/** 预热缩略图：页面打开前按同一规则解码进缓存，转场期间不再现场解码。 */
+internal fun prewarmArtworkThumbnail(absolutePath: String, targetPx: Int = 120) {
+    if (absolutePath.isBlank()) return
+    val file = File(absolutePath)
+    if (!file.isFile) return
+    val key = ArtworkThumbnailCache.cacheKey(absolutePath, targetPx)
+    if (ArtworkThumbnailCache.get(key) != null) return
+    ArtworkThumbnailCache.loadOrAwait(key) { decodeArtworkThumbnail(file, targetPx) }
+}
+
+/** 行内菜单的打开来源：区分“点菜单按钮”和“长按整行”，用于选择球形形变的起点。 */
+internal class TrackRowMenuOrigin {
+    var openedFromMore by mutableStateOf(false)
+    var moreButtonBounds: Rect? = null
+}
+
+internal val LocalTrackRowMenuOrigin = staticCompositionLocalOf<TrackRowMenuOrigin?> { null }
 
 @Composable
 fun TrackRow(
@@ -211,23 +251,29 @@ fun TrackRow(
 ) {
     val colors = LocalTuneColors.current
     val reduceMotion = LocalReduceMotion.current
+    val menuOrigin = LocalTrackRowMenuOrigin.current
     val resolvedTitleStyle = titleStyle ?: MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
     val resolvedArtistStyle = artistStyle ?: MaterialTheme.typography.bodySmall
     val bitmap = rememberArtworkThumbnail(artworkPath)
-    val bitmapAlpha = rememberArtworkFadeAlpha(artworkPath, bitmap != null)
+    val bitmapAlphaState = rememberArtworkFadeAlphaState(artworkPath, bitmap != null)
     val interactive = onClick != null || onLongClick != null
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val pressTint by animateColorAsState(
+    val pressTintState = animateColorAsState(
         targetValue = if (pressed && interactive && !reduceMotion) colors.textMain.copy(alpha = 0.05f) else Color.Transparent,
         animationSpec = if (reduceMotion) snap() else tween(140, easing = FastOutSlowInEasing),
         label = "track-row-press-tint",
     )
-    val clickModifier = remember(onClick, onLongClick, interactionSource) {
+    val clickModifier = remember(onClick, onLongClick, interactionSource, menuOrigin) {
         if (interactive) {
             Modifier.combinedClickable(
                 onClick = { onClick?.invoke() },
-                onLongClick = onLongClick,
+                onLongClick = onLongClick?.let { callback ->
+                    {
+                        menuOrigin?.openedFromMore = false
+                        callback()
+                    }
+                },
                 interactionSource = interactionSource,
                 indication = null,
             )
@@ -235,14 +281,21 @@ fun TrackRow(
             Modifier
         }
     }
-    val handleMoreClick = remember(onMoreClick) {
-        { onMoreClick?.invoke(); Unit }
+    val handleMoreClick = remember(onMoreClick, menuOrigin) {
+        {
+            menuOrigin?.openedFromMore = true
+            onMoreClick?.invoke()
+            Unit
+        }
     }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(pressTint)
+            .drawBehind {
+                val tint = pressTintState.value
+                if (tint.alpha > 0f) drawRect(tint)
+            }
             .then(clickModifier)
             .padding(contentPadding),
         verticalAlignment = Alignment.CenterVertically,
@@ -261,7 +314,7 @@ fun TrackRow(
                     bitmap = bitmap,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.matchParentSize().alpha(bitmapAlpha),
+                    modifier = Modifier.matchParentSize().graphicsLayer { alpha = bitmapAlphaState.value },
                 )
                 !artworkUrl.isNullOrBlank() -> TuneRemoteImage(
                     url = artworkUrl,
@@ -312,7 +365,12 @@ fun TrackRow(
         trailingContent?.invoke(this) ?: run {
             IconButton(
                 onClick = handleMoreClick,
-                modifier = Modifier.width(moreButtonWidth).height(48.dp),
+                modifier = Modifier
+                    .width(moreButtonWidth)
+                    .height(48.dp)
+                    .onGloballyPositioned { coords ->
+                        if (coords.isAttached) menuOrigin?.moreButtonBounds = coords.boundsInRoot()
+                    },
             ) {
                 MaterialSymbol(
                     symbol = MaterialSymbols.MoreVert,

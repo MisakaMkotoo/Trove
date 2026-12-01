@@ -20,8 +20,10 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -30,11 +32,13 @@ import com.exodidio.tune.R
 import com.exodidio.tune.netease.MineArtist
 import com.exodidio.tune.ui.components.ArtistRow
 import com.exodidio.tune.ui.components.ArtistContextMenu
+import com.exodidio.tune.ui.components.CollapsingPageTitleContainer
 import com.exodidio.tune.ui.components.HeroCard
 import com.exodidio.tune.ui.components.LibraryVirtualList
 import com.exodidio.tune.ui.components.LibraryTextFilter
 import com.exodidio.tune.ui.components.LocalReduceMotion
 import com.exodidio.tune.ui.components.MaterialSymbols
+import com.exodidio.tune.ui.components.ReportPageHeaderScroll
 import com.exodidio.tune.ui.components.TuneSegmentedTabBar
 import dev.chrisbanes.haze.HazeState
 import com.exodidio.tune.ui.components.TrackContextBottomSheetRequest
@@ -63,63 +67,91 @@ internal fun MergedLibraryArtistsContent(
 ) {
     val reduceMotion = LocalReduceMotion.current
     val safeTab = selectedTab.coerceIn(0, 1)
+    val currentTabState = rememberUpdatedState(safeTab)
+    var titleCollapsedPx by remember { mutableFloatStateOf(0f) }
+    var isTitleCollapsed by remember { mutableStateOf(false) }
+    ReportPageHeaderScroll(
+        isScrolled = {
+            val activeState = if (currentTabState.value == 0) mineArtistsListState else listState
+            titleCollapsedPx > 0.5f ||
+                activeState.firstVisibleItemIndex > 0 ||
+                activeState.firstVisibleItemScrollOffset > 0
+        },
+        isTitleCollapsed = { isTitleCollapsed },
+    )
     val childContentPadding = remember(contentPadding) {
         PaddingValues(top = 0.dp, bottom = contentPadding.calculateBottomPadding())
     }
-    Column(modifier = modifier.fillMaxSize()) {
-        TuneSegmentedTabBar(
-            tabs = listOf(
-                stringResource(R.string.mine_artists_title),
-                stringResource(R.string.library_artists_local_tab),
-            ),
-            selectedIndex = safeTab,
-            onSelect = onTabSelected,
-            modifier = Modifier.padding(
-                start = 24.dp,
-                end = 24.dp,
-                top = contentPadding.calculateTopPadding() + 4.dp,
-                bottom = 8.dp,
-            ),
-            tabTestTagPrefix = "merged-artists-tab",
-        )
-        AnimatedContent(
-            targetState = safeTab,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            transitionSpec = {
-                if (reduceMotion) {
-                    EnterTransition.None togetherWith ExitTransition.None
-                } else {
-                    val forward = targetState >= initialState
-                    (slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { if (forward) it / 3 else -it / 3 } +
-                        fadeIn(tween(200, easing = FastOutSlowInEasing))) togetherWith
-                        (slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { if (forward) -it / 3 else it / 3 } +
-                            fadeOut(tween(160, easing = FastOutSlowInEasing)))
+    CollapsingPageTitleContainer(
+        title = stringResource(R.string.library_artists),
+        topPadding = contentPadding.calculateTopPadding(),
+        isChildAtTop = {
+            val activeState = if (currentTabState.value == 0) mineArtistsListState else listState
+            activeState.firstVisibleItemIndex == 0 && activeState.firstVisibleItemScrollOffset == 0
+        },
+        modifier = modifier,
+        onCollapseMetricsChanged = { collapsedPx, _, collapsed ->
+            titleCollapsedPx = collapsedPx
+            isTitleCollapsed = collapsed
+        },
+    ) { containerModifier ->
+        Column(modifier = containerModifier) {
+            TuneSegmentedTabBar(
+                tabs = listOf(
+                    stringResource(R.string.mine_artists_title),
+                    stringResource(R.string.library_artists_local_tab),
+                ),
+                selectedIndex = safeTab,
+                onSelect = onTabSelected,
+                modifier = Modifier.padding(
+                    start = 24.dp,
+                    end = 24.dp,
+                    top = 4.dp,
+                    bottom = 8.dp,
+                ),
+                tabTestTagPrefix = "merged-artists-tab",
+            )
+            AnimatedContent(
+                targetState = safeTab,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                transitionSpec = {
+                    if (reduceMotion) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else {
+                        val forward = targetState >= initialState
+                        (slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { if (forward) it / 3 else -it / 3 } +
+                            fadeIn(tween(200, easing = FastOutSlowInEasing))) togetherWith
+                            (slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { if (forward) -it / 3 else it / 3 } +
+                                fadeOut(tween(160, easing = FastOutSlowInEasing)))
+                    }
+                },
+                label = "merged-artists-tab-content",
+            ) { tab ->
+                when (tab) {
+                    0 -> MineArtistsContent(
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = childContentPadding,
+                        listState = mineArtistsListState,
+                        onOpenArtist = onOpenMineArtist,
+                        showHeaderTitle = false,
+                    )
+                    else -> LibraryArtistsContent(
+                        uiState = uiState,
+                        modifier = Modifier.fillMaxSize(),
+                        listState = listState,
+                        contentPadding = childContentPadding,
+                        onArtistClick = onArtistClick,
+                        onFilterQueryChange = onFilterQueryChange,
+                        orderedTrackIdsForArtist = orderedTrackIdsForArtist,
+                        onArtistPlayNext = onArtistPlayNext,
+                        onArtistAddToQueue = onArtistAddToQueue,
+                        onArtistUpdate = onArtistUpdate,
+                        onTrackContextBottomSheet = onTrackContextBottomSheet,
+                        hazeState = hazeState,
+                        playbackQueue = playbackQueue,
+                        showHeaderTitle = false,
+                    )
                 }
-            },
-            label = "merged-artists-tab-content",
-        ) { tab ->
-            when (tab) {
-                0 -> MineArtistsContent(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = childContentPadding,
-                    listState = mineArtistsListState,
-                    onOpenArtist = onOpenMineArtist,
-                )
-                else -> LibraryArtistsContent(
-                    uiState = uiState,
-                    modifier = Modifier.fillMaxSize(),
-                    listState = listState,
-                    contentPadding = childContentPadding,
-                    onArtistClick = onArtistClick,
-                    onFilterQueryChange = onFilterQueryChange,
-                    orderedTrackIdsForArtist = orderedTrackIdsForArtist,
-                    onArtistPlayNext = onArtistPlayNext,
-                    onArtistAddToQueue = onArtistAddToQueue,
-                    onArtistUpdate = onArtistUpdate,
-                    onTrackContextBottomSheet = onTrackContextBottomSheet,
-                    hazeState = hazeState,
-                    playbackQueue = playbackQueue,
-                )
             }
         }
     }
@@ -140,6 +172,7 @@ internal fun LibraryArtistsContent(
     onTrackContextBottomSheet: (TrackContextBottomSheetRequest) -> Unit = {},
     hazeState: HazeState? = null,
     playbackQueue: PlaybackQueueSnapshot = PlaybackQueueSnapshot(),
+    showHeaderTitle: Boolean = true,
 ) {
     var contextArtistId by remember { mutableStateOf<String?>(null) }
     var editingArtist by remember { mutableStateOf<com.exodidio.tune.sync.LibraryArtist?>(null) }
@@ -160,6 +193,7 @@ internal fun LibraryArtistsContent(
         contentPadding = listPadding,
         modifier = modifier,
         dividerTestTag = "artist-row-divider",
+        headerTitle = if (showHeaderTitle) stringResource(R.string.library_artists) else null,
         filterKey = "artists",
         filterActive = uiState.filterQuery.isNotBlank(),
         filterContent = {
@@ -210,6 +244,7 @@ internal fun LibraryArtistsContent(
                 artworkPath = artist.artworkPath,
                 onClick = onArtistClick?.let { callback -> { callback(artist) } },
                 onLongClick = { contextArtistId = artist.id },
+                zoomKey = "artist-cover:${artist.id}",
             )
         }
     }

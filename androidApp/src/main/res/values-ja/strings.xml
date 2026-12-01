@@ -58,7 +58,7 @@
     <string name="insight_genre_description">ジャンル別リスニング時間グラフ</string>
     <string name="insight_outcomes_description">再生結果グラフ</string>
     <string name="track_info_quality_unknown">不明</string>
-    <string name="placeholder_settings">Tuneの外観をカスタマイズします。</string>
+    <string name="placeholder_settings">Troveの外観をカスタマイズします。</string>
     <string name="appearance_title">外観</string>
     <string name="appearance_theme_title">テーマ</string>
     <string name="appearance_reduce_transparency">透明度を下げる</string>
@@ -117,7 +117,7 @@
     <string name="playlist_edit_title">プレイリストを編集</string>
     <string name="playlist_delete">プレイリストを削除</string>
     <string name="playlist_delete_confirm_title">プレイリストを削除しますか？</string>
-    <string name="playlist_delete_confirm_description">このプレイリストは次回の同期時にデスクトップからも削除されます。</string>
+    <string name="playlist_delete_confirm_description">このローカルプレイリストを削除しますか？デバイス上の音声ファイルは削除されません。</string>
     <string name="playlist_name">プレイリスト名</string>
     <string name="playlist_choose_artwork">アートワークを選択</string>
     <string name="playlist_clear_artwork">アートワークを消去</string>
@@ -139,7 +139,7 @@
     </plurals>
     <string name="library_recently_added">最近追加された項目</string>
     <string name="library_empty_title">音楽がまだありません</string>
-    <string name="library_empty_description">設定 → 音楽の同期からデバイス内の音楽をスキャンしてください。</string>
+    <string name="library_empty_description">設定 → ライブラリとローカルスキャンからデバイス内の音楽をスキャンしてください。</string>
     <string name="cancel">キャンセル</string>
     <string name="settings_playback">再生</string>
     <string name="playback_settings_title">再生</string>
@@ -263,12 +263,12 @@
     <string name="track_info_file_size">ファイルサイズ</string>
     <string name="tracks_count">%1$d曲</string>
     <string name="tracks_empty_title">ライブラリにトラックがありません</string>
-    <string name="tracks_empty_description">モバイル同期が完了すると、同期されたトラックがここに表示されます。</string>
+    <string name="tracks_empty_description">設定 → ライブラリとローカルスキャンからローカル音楽をスキャンするか、パソコンのライブラリを接続するとここにトラックが表示されます。</string>
     <string name="tracks_no_match_title">一致するトラックがありません</string>
     <string name="artist_row_more_options">アーティストのオプション</string>
     <string name="artist_row_open">アーティストを開く</string>
     <string name="artists_empty_title">ライブラリにアーティストがいません</string>
-    <string name="artists_empty_description">モバイル同期が完了すると、同期されたアーティストがここに表示されます。</string>
+    <string name="artists_empty_description">設定 → ライブラリとローカルスキャンからローカル音楽をスキャンするか、パソコンのライブラリを接続するとここにアーティストが表示されます。</string>
     <string name="artists_no_match_title">一致するアーティストがいません</string>
     <string name="album_row_more_options">アルバムのオプション</string>
     <string name="album_display_options">アルバム表示オプション</string>
@@ -278,11 +278,11 @@
     <string name="album_row_open">アルバムを開く</string>
     <string name="album_unknown_artist">不明なアーティスト</string>
     <string name="albums_empty_title">ライブラリにアルバムがありません</string>
-    <string name="albums_empty_description">モバイル同期が完了すると、同期されたアルバムがここに表示されます。</string>
+    <string name="albums_empty_description">設定 → ライブラリとローカルスキャンからローカル音楽をスキャンするか、パソコンのライブラリを接続するとここにアルバムが表示されます。</string>
     <string name="albums_no_match_title">一致するアルバムがありません</string>
     <string name="album_details_title">アルバム</string>
     <string name="album_details_empty_title">アルバムを利用できません</string>
-    <string name="album_details_empty_description">このアルバムは同期済みライブラリ内に存在しません。</string>
+    <string name="album_details_empty_description">このアルバムはライブラリにありません。</string>
     <string name="album_details_metadata">%1$s · %2$s</string>
     <string name="album_details_metadata_with_year">%1$d · %2$s · %3$s</string>
     <plurals name="album_details_track_count">
@@ -290,7 +290,7 @@
     </plurals>
     <string name="artist_details_title">アーティスト</string>
     <string name="artist_details_empty_title">アーティストを利用できません</string>
-    <string name="artist_details_empty_description">このアーティストは同期済みライブラリ内に存在しません。</string>
+    <string name="artist_details_empty_description">このアーティストはライブラリにありません。</string>
     <string name="artist_details_summary">%1$s · %2$s</string>
     <plurals name="artist_details_album_count">
         <item quantity="other">%d枚のアルバム</item>
@@ -303,7 +303,7 @@
     <string name="genre_row_open">ジャンルを開く</string>
     <string name="genre_details_title">ジャンル</string>
     <string name="genre_details_empty_title">ジャンルを利用できません</string>
-    <string name="genre_details_empty_description">このジャンルは同期済みライブラリ内に存在しません。</string>
+    <string name="genre_details_empty_description">このジャンルはライブラリにありません。</string>
     <string name="genre_details_summary">%1$s · %2$s</string>
     <plurals name="genre_details_album_count">
         <item quantity="other">%d枚のアルバム</item>
@@ -312,13 +312,13 @@
         <item quantity="other">%d曲</item>
     </plurals>
     <string name="genres_empty_title">ライブラリにジャンルがありません</string>
-    <string name="genres_empty_description">モバイル同期が完了すると、同期されたジャンルがここに表示されます。</string>
+    <string name="genres_empty_description">設定 → ライブラリとローカルスキャンからローカル音楽をスキャンするか、パソコンのライブラリを接続するとここにジャンルが表示されます。</string>
     <string name="genres_no_match_title">一致するジャンルがありません</string>
     <string name="composer_row_more_options">作曲者のオプション</string>
     <string name="composer_row_open">作曲者を開く</string>
     <string name="composer_details_title">作曲者</string>
     <string name="composer_details_empty_title">作曲者を利用できません</string>
-    <string name="composer_details_empty_description">この作曲者は同期済みライブラリ内に存在しません。</string>
+    <string name="composer_details_empty_description">この作曲者はライブラリにありません。</string>
     <string name="composer_details_summary">%1$s · %2$s</string>
     <plurals name="composer_details_album_count">
         <item quantity="other">%d枚のアルバム</item>
@@ -327,7 +327,7 @@
         <item quantity="other">%d曲</item>
     </plurals>
     <string name="composers_empty_title">ライブラリに作曲者がいません</string>
-    <string name="composers_empty_description">モバイル同期が完了すると、同期された作曲者がここに表示されます。</string>
+    <string name="composers_empty_description">設定 → ライブラリとローカルスキャンからローカル音楽をスキャンするか、パソコンのライブラリを接続するとここに作曲者が表示されます。</string>
     <string name="composers_no_match_title">一致する作曲者がいません</string>
     <string name="lyrics_title">歌詞</string>
     <string name="lyrics_data_sources">データソース</string>

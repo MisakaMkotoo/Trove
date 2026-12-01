@@ -25,7 +25,7 @@ jobs:
           set -euo pipefail
           store_file="$GITHUB_WORKSPACE/build/fresh-release.keystore"
           store_pass="$(openssl rand -hex 24)"
-          key_alias="tune-temp-$(openssl rand -hex 8)"
+          key_alias="trove-temp-$(openssl rand -hex 8)"
           key_pass="$store_pass"
           mkdir -p "$(dirname "$store_file")"
           keytool -genkeypair -v \
@@ -36,7 +36,7 @@ jobs:
             -validity 30 \
             -storepass "$store_pass" \
             -keypass "$key_pass" \
-            -dname "CN=Tune Beta, OU=GitHub Actions, O=Exodi-dio, L=Cloud, C=US" \
+            -dname "CN=Trove Beta, OU=GitHub Actions, O=Trove, L=Cloud, C=US" \
             -noprompt
           {
             echo "MOBILE_KEYSTORE_FILE=$store_file"
@@ -102,7 +102,7 @@ jobs:
           echo "BETA_APK_DIR=androidApp/build/outputs/apk/beta/release" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:
-          name: tune-beta-apks
+          name: trove-beta-apks
           path: androidApp/build/outputs/apk/beta/release/*.apk
       - name: Create GitHub release in tune-beta
         if: github.event_name == 'workflow_dispatch'
@@ -110,16 +110,16 @@ jobs:
         with:
           repository: Exodi-dio/tune-beta
           tag_name: ${{ github.event.inputs.tag }}
-          name: Tune Beta ${{ github.event.inputs.tag }}
+          name: Trove Beta ${{ github.event.inputs.tag }}
           body: |
             Beta build from `fix/icon-sync-removal` branch.
 
-            **Non-conflicting with official Tune:**
+            **Non-conflicting with official Trove:**
             - Package: `com.exodidio.tune.beta` (official: `com.exodidio.tune`)
             - Signed with a temporary key (not the official release key)
             - Version code base: 8xxx (official: 7xxx)
 
-            Install side-by-side with the official Tune app.
+            Install side-by-side with the official Trove app.
           files: androidApp/build/outputs/apk/beta/release/*.apk
           draft: false
           prerelease: true

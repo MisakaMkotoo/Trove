@@ -27,9 +27,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -42,6 +44,7 @@ import com.exodidio.tune.library.SmartPlaylistSpec
 import com.exodidio.tune.netease.DiscoverPlaylist
 import com.exodidio.tune.netease.NeteaseRepository
 import com.exodidio.tune.player.AndroidPlaybackRuntime
+import com.exodidio.tune.ui.components.CollapsingPageTitleContainer
 import com.exodidio.tune.ui.components.HeroCard
 import com.exodidio.tune.ui.components.LibraryTextFilter
 import com.exodidio.tune.ui.components.LibraryTextFilterSlot
@@ -50,6 +53,7 @@ import com.exodidio.tune.ui.components.LocalReduceMotion
 import com.exodidio.tune.ui.components.MaterialSymbols
 import com.exodidio.tune.ui.components.PlaylistRow
 import com.exodidio.tune.ui.components.PlaylistContextMenu
+import com.exodidio.tune.ui.components.ReportPageHeaderScroll
 import com.exodidio.tune.ui.components.TuneDialog
 import com.exodidio.tune.ui.components.TunePillButton
 import com.exodidio.tune.ui.components.TunePillButtonVariant
@@ -86,73 +90,110 @@ internal fun MergedLibraryPlaylistsContent(
 ) {
     val reduceMotion = LocalReduceMotion.current
     val safeTab = selectedTab.coerceIn(0, 2)
+    val currentTabState = rememberUpdatedState(safeTab)
+    var titleCollapsedPx by remember { mutableFloatStateOf(0f) }
+    var isTitleCollapsed by remember { mutableStateOf(false) }
+    ReportPageHeaderScroll(
+        isScrolled = {
+            val activeState = when (currentTabState.value) {
+                0 -> mineCreatedListState
+                1 -> mineSavedListState
+                else -> listState
+            }
+            titleCollapsedPx > 0.5f ||
+                activeState.firstVisibleItemIndex > 0 ||
+                activeState.firstVisibleItemScrollOffset > 0
+        },
+        isTitleCollapsed = { isTitleCollapsed },
+    )
     val childContentPadding = remember(contentPadding) {
         PaddingValues(top = 0.dp, bottom = contentPadding.calculateBottomPadding())
     }
-    Column(modifier = modifier.fillMaxSize()) {
-        TuneSegmentedTabBar(
-            tabs = listOf(
-                stringResource(R.string.mine_created_title),
-                stringResource(R.string.mine_saved_title),
-                stringResource(R.string.library_playlists_original_tab),
-            ),
-            selectedIndex = safeTab,
-            onSelect = onTabSelected,
-            modifier = Modifier.padding(
-                start = 24.dp,
-                end = 24.dp,
-                top = contentPadding.calculateTopPadding() + 4.dp,
-                bottom = 8.dp,
-            ),
-            tabTestTagPrefix = "merged-playlists-tab",
-        )
-        AnimatedContent(
-            targetState = safeTab,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            transitionSpec = {
-                if (reduceMotion) {
-                    EnterTransition.None togetherWith ExitTransition.None
-                } else {
-                    val forward = targetState >= initialState
-                    (slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { if (forward) it / 3 else -it / 3 } +
-                        fadeIn(tween(200, easing = FastOutSlowInEasing))) togetherWith
-                        (slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { if (forward) -it / 3 else it / 3 } +
-                            fadeOut(tween(160, easing = FastOutSlowInEasing)))
+    CollapsingPageTitleContainer(
+        title = stringResource(R.string.library_playlists),
+        topPadding = contentPadding.calculateTopPadding(),
+        isChildAtTop = {
+            val activeState = when (currentTabState.value) {
+                0 -> mineCreatedListState
+                1 -> mineSavedListState
+                else -> listState
+            }
+            activeState.firstVisibleItemIndex == 0 && activeState.firstVisibleItemScrollOffset == 0
+        },
+        modifier = modifier,
+        onCollapseMetricsChanged = { collapsedPx, _, collapsed ->
+            titleCollapsedPx = collapsedPx
+            isTitleCollapsed = collapsed
+        },
+    ) { containerModifier ->
+        Column(modifier = containerModifier) {
+            TuneSegmentedTabBar(
+                tabs = listOf(
+                    stringResource(R.string.mine_created_title),
+                    stringResource(R.string.mine_saved_title),
+                    stringResource(R.string.library_playlists_original_tab),
+                ),
+                selectedIndex = safeTab,
+                onSelect = onTabSelected,
+                modifier = Modifier.padding(
+                    start = 24.dp,
+                    end = 24.dp,
+                    top = 4.dp,
+                    bottom = 8.dp,
+                ),
+                tabTestTagPrefix = "merged-playlists-tab",
+            )
+            AnimatedContent(
+                targetState = safeTab,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                transitionSpec = {
+                    if (reduceMotion) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else {
+                        val forward = targetState >= initialState
+                        (slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { if (forward) it / 3 else -it / 3 } +
+                            fadeIn(tween(200, easing = FastOutSlowInEasing))) togetherWith
+                            (slideOutHorizontally(tween(200, easing = FastOutSlowInEasing)) { if (forward) -it / 3 else it / 3 } +
+                                fadeOut(tween(160, easing = FastOutSlowInEasing)))
+                    }
+                },
+                label = "merged-playlists-tab-content",
+            ) { tab ->
+                when (tab) {
+                    0 -> MinePlaylistsContent(
+                        saved = false,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = childContentPadding,
+                        listState = mineCreatedListState,
+                        onOpenPlaylist = onOpenMinePlaylist,
+                        showHeaderTitle = false,
+                    )
+                    1 -> MinePlaylistsContent(
+                        saved = true,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = childContentPadding,
+                        listState = mineSavedListState,
+                        onOpenPlaylist = onOpenMinePlaylist,
+                        showHeaderTitle = false,
+                    )
+                    else -> LibraryPlaylistsContent(
+                        uiState = uiState,
+                        modifier = Modifier.fillMaxSize(),
+                        listState = listState,
+                        contentPadding = childContentPadding,
+                        onPlaylistClick = onPlaylistClick,
+                        onPlaylistPlayNext = onPlaylistPlayNext,
+                        onPlaylistAddToQueue = onPlaylistAddToQueue,
+                        onPlaylistUpdate = onPlaylistUpdate,
+                        onPlaylistDelete = onPlaylistDelete,
+                        onSmartPlaylistCreate = onSmartPlaylistCreate,
+                        onSmartPlaylistUpdate = onSmartPlaylistUpdate,
+                        onExportM3u = onExportM3u,
+                        onPlaylistDeduplicate = onPlaylistDeduplicate,
+                        onNeteasePlaylistClick = onNeteasePlaylistClick,
+                        showHeaderTitle = false,
+                    )
                 }
-            },
-            label = "merged-playlists-tab-content",
-        ) { tab ->
-            when (tab) {
-                0 -> MinePlaylistsContent(
-                    saved = false,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = childContentPadding,
-                    listState = mineCreatedListState,
-                    onOpenPlaylist = onOpenMinePlaylist,
-                )
-                1 -> MinePlaylistsContent(
-                    saved = true,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = childContentPadding,
-                    listState = mineSavedListState,
-                    onOpenPlaylist = onOpenMinePlaylist,
-                )
-                else -> LibraryPlaylistsContent(
-                    uiState = uiState,
-                    modifier = Modifier.fillMaxSize(),
-                    listState = listState,
-                    contentPadding = childContentPadding,
-                    onPlaylistClick = onPlaylistClick,
-                    onPlaylistPlayNext = onPlaylistPlayNext,
-                    onPlaylistAddToQueue = onPlaylistAddToQueue,
-                    onPlaylistUpdate = onPlaylistUpdate,
-                    onPlaylistDelete = onPlaylistDelete,
-                    onSmartPlaylistCreate = onSmartPlaylistCreate,
-                    onSmartPlaylistUpdate = onSmartPlaylistUpdate,
-                    onExportM3u = onExportM3u,
-                    onPlaylistDeduplicate = onPlaylistDeduplicate,
-                    onNeteasePlaylistClick = onNeteasePlaylistClick,
-                )
             }
         }
     }
@@ -175,6 +216,7 @@ internal fun LibraryPlaylistsContent(
     onExportM3u: (String) -> Unit = {},
     onPlaylistDeduplicate: (String) -> Int = { 0 },
     onNeteasePlaylistClick: (String) -> Unit = {},
+    showHeaderTitle: Boolean = true,
 ) {
     val colors = LocalTuneColors.current
     val context = LocalContext.current
@@ -219,6 +261,7 @@ internal fun LibraryPlaylistsContent(
         contentPadding = listPadding,
         modifier = modifier,
         dividerTestTag = "playlist-row-divider",
+        headerTitle = if (showHeaderTitle) stringResource(R.string.library_playlists) else null,
         filterKey = "playlists",
         filterActive = trimmedQuery.isNotEmpty(),
         hasAnyVisibleItems = filteredLocalPlaylists.isNotEmpty() || filteredNeteasePlaylists.isNotEmpty(),
@@ -236,7 +279,7 @@ internal fun LibraryPlaylistsContent(
             null
         },
         emptyContent = {
-            Column(Modifier.fillMaxSize().padding(contentPadding), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (trimmedQuery.isEmpty()) {
                     SmartPlaylistActionBanner(onClick = { showCreateSmartSheet = true })
                 }

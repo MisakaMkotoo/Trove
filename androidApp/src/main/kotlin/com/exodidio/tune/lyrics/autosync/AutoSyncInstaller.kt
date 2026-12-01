@@ -107,7 +107,7 @@ internal object AutoSyncInstaller {
         AutoSyncTrace.log(context, "asset download ${asset.name} resumeFrom=$resumeAt")
         val request = Request.Builder()
             .url(asset.url)
-            .header("User-Agent", "Tune-Android")
+            .header("User-Agent", "Trove-Android")
             .apply { if (resumeAt > 0L) header("Range", "bytes=$resumeAt-") }
             .get()
             .build()

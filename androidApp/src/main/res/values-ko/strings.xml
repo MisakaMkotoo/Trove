@@ -58,7 +58,7 @@
     <string name="insight_genre_description">장르별 청취 시간 차트</string>
     <string name="insight_outcomes_description">재생 결과 차트</string>
     <string name="track_info_quality_unknown">알 수 없음</string>
-    <string name="placeholder_settings">Tune의 모양을 맞춤설정합니다.</string>
+    <string name="placeholder_settings">Trove의 모양을 맞춤설정합니다.</string>
     <string name="appearance_title">화면 설정</string>
     <string name="appearance_theme_title">테마</string>
     <string name="appearance_reduce_transparency">투명도 줄이기</string>
@@ -117,7 +117,7 @@
     <string name="playlist_edit_title">재생 목록 편집</string>
     <string name="playlist_delete">재생 목록 삭제</string>
     <string name="playlist_delete_confirm_title">재생 목록을 삭제할까요?</string>
-    <string name="playlist_delete_confirm_description">이 재생 목록은 다음 동기화 시 데스크톱에서도 삭제됩니다.</string>
+    <string name="playlist_delete_confirm_description">이 로컬 재생 목록을 삭제할까요? 기기의 오디오 파일은 삭제되지 않습니다.</string>
     <string name="playlist_name">재생 목록 이름</string>
     <string name="playlist_choose_artwork">아트워크 선택</string>
     <string name="playlist_clear_artwork">아트워크 삭제</string>
@@ -139,7 +139,7 @@
     </plurals>
     <string name="library_recently_added">최근 추가된 항목</string>
     <string name="library_empty_title">아직 음악이 없습니다</string>
-    <string name="library_empty_description">설정 → 음악 동기화에서 이 기기의 음악을 스캔하세요.</string>
+    <string name="library_empty_description">설정 → 라이브러리 및 로컬 스캔에서 이 기기의 음악을 스캔하세요.</string>
     <string name="cancel">취소</string>
     <string name="settings_playback">재생</string>
     <string name="playback_settings_title">재생</string>
@@ -263,12 +263,12 @@
     <string name="track_info_file_size">파일 크기</string>
     <string name="tracks_count">트랙 %1$d개</string>
     <string name="tracks_empty_title">라이브러리에 트랙이 없습니다</string>
-    <string name="tracks_empty_description">모바일 동기화가 완료되면 동기화된 트랙이 여기에 표시됩니다.</string>
+    <string name="tracks_empty_description">설정 → 라이브러리 및 로컬 스캔에서 로컬 음악을 스캔하거나 컴퓨터 라이브러리를 연결하면 여기에 트랙이 표시됩니다.</string>
     <string name="tracks_no_match_title">일치하는 트랙이 없습니다</string>
     <string name="artist_row_more_options">아티스트 옵션</string>
     <string name="artist_row_open">아티스트 열기</string>
     <string name="artists_empty_title">라이브러리에 아티스트가 없습니다</string>
-    <string name="artists_empty_description">모바일 동기화가 완료되면 동기화된 아티스트가 여기에 표시됩니다.</string>
+    <string name="artists_empty_description">설정 → 라이브러리 및 로컬 스캔에서 로컬 음악을 스캔하거나 컴퓨터 라이브러리를 연결하면 여기에 아티스트가 표시됩니다.</string>
     <string name="artists_no_match_title">일치하는 아티스트가 없습니다</string>
     <string name="album_row_more_options">앨범 옵션</string>
     <string name="album_display_options">앨범 표시 옵션</string>
@@ -278,11 +278,11 @@
     <string name="album_row_open">앨범 열기</string>
     <string name="album_unknown_artist">알 수 없는 아티스트</string>
     <string name="albums_empty_title">라이브러리에 앨범이 없습니다</string>
-    <string name="albums_empty_description">모바일 동기화가 완료되면 동기화된 앨범이 여기에 표시됩니다.</string>
+    <string name="albums_empty_description">설정 → 라이브러리 및 로컬 스캔에서 로컬 음악을 스캔하거나 컴퓨터 라이브러리를 연결하면 여기에 앨범이 표시됩니다.</string>
     <string name="albums_no_match_title">일치하는 앨범이 없습니다</string>
     <string name="album_details_title">앨범</string>
     <string name="album_details_empty_title">앨범을 사용할 수 없음</string>
-    <string name="album_details_empty_description">이 앨범은 더 이상 동기화된 라이브러리에 없습니다.</string>
+    <string name="album_details_empty_description">이 앨범은 더 이상 라이브러리에 없습니다.</string>
     <string name="album_details_metadata">%1$s · %2$s</string>
     <string name="album_details_metadata_with_year">%1$d · %2$s · %3$s</string>
     <plurals name="album_details_track_count">
@@ -290,7 +290,7 @@
     </plurals>
     <string name="artist_details_title">아티스트</string>
     <string name="artist_details_empty_title">아티스트를 사용할 수 없음</string>
-    <string name="artist_details_empty_description">이 아티스트는 더 이상 동기화된 라이브러리에 없습니다.</string>
+    <string name="artist_details_empty_description">이 아티스트는 더 이상 라이브러리에 없습니다.</string>
     <string name="artist_details_summary">%1$s · %2$s</string>
     <plurals name="artist_details_album_count">
         <item quantity="other">앨범 %d개</item>
@@ -303,7 +303,7 @@
     <string name="genre_row_open">장르 열기</string>
     <string name="genre_details_title">장르</string>
     <string name="genre_details_empty_title">장르를 사용할 수 없음</string>
-    <string name="genre_details_empty_description">이 장르는 더 이상 동기화된 라이브러리에 없습니다.</string>
+    <string name="genre_details_empty_description">이 장르는 더 이상 라이브러리에 없습니다.</string>
     <string name="genre_details_summary">%1$s · %2$s</string>
     <plurals name="genre_details_album_count">
         <item quantity="other">앨범 %d개</item>
@@ -312,13 +312,13 @@
         <item quantity="other">트랙 %d개</item>
     </plurals>
     <string name="genres_empty_title">라이브러리에 장르가 없습니다</string>
-    <string name="genres_empty_description">모바일 동기화가 완료되면 동기화된 장르가 여기에 표시됩니다.</string>
+    <string name="genres_empty_description">설정 → 라이브러리 및 로컬 스캔에서 로컬 음악을 스캔하거나 컴퓨터 라이브러리를 연결하면 여기에 장르가 표시됩니다.</string>
     <string name="genres_no_match_title">일치하는 장르가 없습니다</string>
     <string name="composer_row_more_options">작곡가 옵션</string>
     <string name="composer_row_open">작곡가 열기</string>
     <string name="composer_details_title">작곡가</string>
     <string name="composer_details_empty_title">작곡가를 사용할 수 없음</string>
-    <string name="composer_details_empty_description">이 작곡가는 더 이상 동기화된 라이브러리에 없습니다.</string>
+    <string name="composer_details_empty_description">이 작곡가는 더 이상 라이브러리에 없습니다.</string>
     <string name="composer_details_summary">%1$s · %2$s</string>
     <plurals name="composer_details_album_count">
         <item quantity="other">앨범 %d개</item>
@@ -327,7 +327,7 @@
         <item quantity="other">트랙 %d개</item>
     </plurals>
     <string name="composers_empty_title">ライ브러리에 작곡가가 없습니다</string>
-    <string name="composers_empty_description">모바일 동기화가 완료되면 동기화된 작곡가가 여기에 표시됩니다.</string>
+    <string name="composers_empty_description">설정 → 라이브러리 및 로컬 스캔에서 로컬 음악을 스캔하거나 컴퓨터 라이브러리를 연결하면 여기에 작곡가가 표시됩니다.</string>
     <string name="composers_no_match_title">일치하는 작곡가가 없습니다</string>
     <string name="lyrics_title">가사</string>
     <string name="lyrics_data_sources">데이터 소스</string>

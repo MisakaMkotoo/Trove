@@ -397,6 +397,9 @@ internal fun PlaybackService.settlePausedAfterStreamFailure(
     PlaybackService.state.value = PlaybackState.Paused(item, settledMs, resolvedDurationMs)
     publishNowPlaying(item, AndroidMediaPlaybackState.STATE_PAUSED, settledMs, resolvedDurationMs)
     updateNotification()
+    if (streamSongIdOf(item) != null && NeteaseRepository.sessionExpired.value) {
+        NeteaseRepository.requestReloginPrompt()
+    }
 }
 
 internal fun PlaybackService.scheduleDeferredStreamPlay(

@@ -78,10 +78,12 @@ class PlaybackService : Service() {
     // 只执行最后点的那一首，避免积压指令依次准备、自动连切。
     private val selectionGeneration = java.util.concurrent.atomic.AtomicInteger(0)
     private val seekGeneration = java.util.concurrent.atomic.AtomicInteger(0)
+    private val skipGeneration = java.util.concurrent.atomic.AtomicInteger(0)
     private val restored = CompletableDeferred<Unit>()
     private lateinit var restoreJob: Job
     internal val queue = PlaybackQueue()
     @Volatile internal var decoder: FfmpegDecoder? = null
+    @Volatile internal var decoderTrackId: String? = null
     internal val decoderAccessLock = java.util.concurrent.locks.ReentrantReadWriteLock()
     private var pauseSpinDownJob: Job? = null
     @Volatile internal var preparingStartedAt: Pair<String, Long>? = null
@@ -117,7 +119,7 @@ class PlaybackService : Service() {
     @Volatile private var lastSkipAtMs = 0L
     @Volatile private var skipBurstActive = false
     // UI/队列推进立即执行；只有“真正开始播放”这一步走静默窗防抖。
-    private var skipStartJob: Job? = null
+    private val skipStartJobRef = java.util.concurrent.atomic.AtomicReference<Job?>(null)
     @Volatile private var pendingStartPaused = false
     private var lastSessionPositionAtMs = 0L
     internal var moodRefillJob: Job? = null
@@ -434,6 +436,8 @@ class PlaybackService : Service() {
         restoreJob = scope.launch {
             // 曲库读盘在后台：等它完成再判断可用曲目，否则冷启动会把整条恢复队列判成不可用。
             runCatching { AndroidSyncRuntime.syncStore.awaitLoaded() }
+            // 服务独立拉起时也确保电脑曲库缓存已垫入，避免离线切歌找不到 remote 曲目。
+            runCatching { com.exodidio.tune.sync.RemoteMusicLibrary.restoreCached(applicationContext) }
             try {
                 sessionStore.load()?.let { session ->
                     val saved = session.queue
@@ -801,6 +805,7 @@ class PlaybackService : Service() {
             ActionSelect, ActionStartMoodRadio -> trackIds.firstOrNull()
             else -> null
         } ?: return
+        if (action == ActionSelect && targetId !in queueState.value.activeTrackIds) return
         val currentId = when (val current = state.value) {
             is PlaybackState.Preparing -> current.item.trackId
             is PlaybackState.Playing -> current.item.trackId
@@ -851,8 +856,11 @@ class PlaybackService : Service() {
             if (!roamStart) com.exodidio.tune.netease.NeteaseRepository.setRoamEnabled(false)
             if (!similarStart) com.exodidio.tune.netease.NeteaseRepository.setSimilarEnabled(false)
         }
-        if (action in LoadCancellingActions || action == ActionPause) {
+        if (action in LoadCancellingActions || action == ActionPause || action == ActionStop) {
             loadToken.incrementAndGet()
+            skipGeneration.incrementAndGet()
+            pendingSkips.clear()
+            skipStartJobRef.getAndSet(null)?.cancel()
             pendingStreamResume = null
             // 只翻标记还不够：阻塞中的网络读取最长要等 readTimeout 才返回，
             // 直接断开连接让旧下载立刻退出，指令才能真正马上处理。
@@ -860,6 +868,7 @@ class PlaybackService : Service() {
         }
         // 上一首/下一首不进单条指令队列：整批合并推进，只启动最终那一首。
         if (action == ActionNext || action == ActionPrevious) {
+            skipGeneration.incrementAndGet()
             val now = android.os.SystemClock.elapsedRealtime()
             skipBurstActive = now - lastSkipAtMs <= SkipBurstGapMs
             lastSkipAtMs = now
@@ -925,6 +934,9 @@ class PlaybackService : Service() {
                         }
                         is PlaybackState.Preparing -> {
                             // 流重连中再点=取消；远程曲目下载中再点=取消下载并回暂停态。
+                            skipGeneration.incrementAndGet()
+                            pendingSkips.clear()
+                            skipStartJobRef.getAndSet(null)?.cancel()
                             if (current.resumeIntent) {
                                 cancelPendingStreamResume()
                             } else {
@@ -957,8 +969,15 @@ class PlaybackService : Service() {
                 ActionAppend -> queue.append(trackIds)
                 ActionStartMoodRadio -> trackIds.firstOrNull()?.let { startMoodRadio(it) }
                 ActionSelect -> trackIds.firstOrNull()?.let { trackId ->
-                    if (isAlreadyLoadingOrPlaying(trackId)) QueueTransition.Unchanged
-                    else handleTransition(queue.select(trackId), PlaybackEndReason.SKIPPED)
+                    if (isAlreadyLoadingOrPlaying(trackId)) {
+                        QueueTransition.Unchanged
+                    } else {
+                        val transition = queue.select(trackId)
+                        handleTransition(transition, PlaybackEndReason.SKIPPED)
+                        if (transition == QueueTransition.Unchanged && (state.value as? PlaybackState.Preparing)?.item?.trackId == trackId) {
+                            restoreStateAfterRejectedSelectLocked()
+                        }
+                    }
                 }
                 ActionRemove -> trackIds.firstOrNull()?.let { handleTransition(queue.removeFromQueue(it), PlaybackEndReason.SKIPPED) }
                 ActionReorder -> queue.reorderQueue(trackIds)
@@ -1091,6 +1110,7 @@ class PlaybackService : Service() {
             )
         }
         decoder = prepared.decoder
+        decoderTrackId = item.trackId
         updateNowPlayingTransportState()
         enqueueBackgroundLoudnessAnalysis(item)
         if (!prepared.startPaused && startTracking) {
@@ -1248,8 +1268,8 @@ class PlaybackService : Service() {
                 transition = queue.next()
                 restartedCurrent = false
                 stepped = true
-            } else if (!stepped && (decoder?.positionMs() ?: 0L) > PreviousRestartThresholdMs) {
-                // 连点的第一次“上一首”与单点一致：先回到本曲开头。
+            } else if (!stepped && decoderTrackId == queue.snapshot().currentTrackId && (decoder?.positionMs() ?: 0L) > PreviousRestartThresholdMs) {
+                // 连点的第一次“上一首”与单点一致：先回到本曲开头（仅限当前解码器确实属于队首曲目）。
                 seekCurrent(0L)
                 transition = QueueTransition.Unchanged
                 restartedCurrent = true
@@ -1287,37 +1307,44 @@ class PlaybackService : Service() {
 
     /** 连点时取消上一轮待启动任务；手停下 250ms 后才真正拉流/下载并出声。 */
     private fun scheduleSkipStart() {
-        skipStartJob?.cancel()
+        val skipTicket = skipGeneration.incrementAndGet()
         val quietMs = if (skipBurstActive) SkipStartQuietMs else 0L
         val shouldSpinDown = !skipBurstActive && funFeaturesSettings.cassetteMode && !pendingStartPaused && decoder != null
-        skipStartJob = scope.launch {
+        val job = scope.launch {
             if (quietMs > 0L) {
                 delay(quietMs)
             } else if (shouldSpinDown) {
                 triggerActiveSpinDown(120)
                 delay(105L)
             }
-            if (pendingSkips.isNotEmpty()) return@launch
-            startPendingSkip()
+            if (skipGeneration.get() != skipTicket || pendingSkips.isNotEmpty()) return@launch
+            startPendingSkip(skipTicket)
         }
+        skipStartJobRef.getAndSet(job)?.cancel()
     }
 
-    private suspend fun startPendingSkip() {
+    private suspend fun startPendingSkip(skipTicket: Int) {
         runCatching { restored.await() }
-        if (pendingSkips.isNotEmpty()) return
-        val switch = timedLock("switch") { prepareSkipSwitchLocked(pendingStartPaused) } ?: return
+        if (skipGeneration.get() != skipTicket || pendingSkips.isNotEmpty()) return
+        val switch = timedLock("switch") {
+            if (skipGeneration.get() != skipTicket || pendingSkips.isNotEmpty()) return@timedLock null
+            prepareSkipSwitchLocked(pendingStartPaused)
+        } ?: return
         val prepared = try {
             prepareDecoder(switch.item, 0L, switch.startPaused, switch.dspConfig, switch.focusGain, switch.normalizedGain)
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) throw error
             timedLock("error") {
-                if (loadToken.get() != switch.token) return@timedLock
+                if (skipGeneration.get() != skipTicket || loadToken.get() != switch.token) return@timedLock
                 handleStartFailure(switch.item, error, 0L, prepareIntent = false)
             }
             return
         }
         timedLock("commit") {
-            if (queue.snapshot().currentTrackId != switch.item.trackId || loadToken.get() != switch.token) {
+            if (skipGeneration.get() != skipTicket ||
+                queue.snapshot().currentTrackId != switch.item.trackId ||
+                loadToken.get() != switch.token
+            ) {
                 runCatching { prepared.decoder.close() }
                 return@timedLock
             }
@@ -1411,6 +1438,7 @@ class PlaybackService : Service() {
                 val positionMs = clampSeekPosition(savedPositionMs, it.durationMs())
                 if (positionMs > 0L) it.seekTo(positionMs)
                 it.pause()
+                decoderTrackId = item.trackId
                 state.value = PlaybackState.Paused(item, positionMs, it.durationMs())
                 publishNowPlaying(item, AndroidMediaPlaybackState.STATE_PAUSED, positionMs, it.durationMs())
             }
@@ -1463,6 +1491,9 @@ class PlaybackService : Service() {
             // 远程歌曲仍在下载（Preparing）时暂停：下载已被取消，先把界面落到暂停态，按播放会续传。
             (state.value as? PlaybackState.Preparing)?.let { current ->
                 preparingStartedAt = null
+                if (decoderTrackId != null && decoderTrackId != current.item.trackId) {
+                    closeCurrentDecoderSafely()
+                }
                 state.value = PlaybackState.Paused(current.item, 0L, 0L)
                 publishNowPlaying(current.item, AndroidMediaPlaybackState.STATE_PAUSED, 0L, 0L)
             }
@@ -1509,10 +1540,13 @@ class PlaybackService : Service() {
             return
         }
         if (paused == null || currentDecoder == null ||
+            decoderTrackId != paused.item.trackId ||
             currentDecoder.isOutputDisconnected() || currentDecoder.isFinished()
         ) {
-            // 断网暂停在缓存末尾时解码器已到 EOF：按当前位置重新准备，而不是 resume 一个结束的流。
-            if (currentDecoder?.isOutputDisconnected() == true || currentDecoder?.isFinished() == true) {
+            // 断网暂停在缓存末尾时解码器已到 EOF，或解码器仍指向切歌前的旧曲目：按当前曲目重新准备。
+            if (decoderTrackId != paused?.item?.trackId ||
+                currentDecoder?.isOutputDisconnected() == true || currentDecoder?.isFinished() == true
+            ) {
                 closeCurrentDecoderSafely()
             }
             currentStreamSongId = null
@@ -1728,7 +1762,36 @@ class PlaybackService : Service() {
     internal fun closeCurrentDecoderSafely() {
         val closing = decoder
         decoder = null
+        decoderTrackId = null
         closeDecoderSafely(closing)
+    }
+
+    private suspend fun restoreStateAfterRejectedSelectLocked() {
+        preparingStartedAt = null
+        val currentId = queue.snapshot().currentTrackId
+        val activeDecoder = decoder
+        if (currentId == null) {
+            stopPlayback()
+            return
+        }
+        if (activeDecoder != null && decoderTrackId == currentId) {
+            val item = AndroidPlaybackRuntime.controller().resolve(currentId)
+            if (item != null) {
+                val durationMs = streamAwareDuration(item, activeDecoder.durationMs())
+                val positionMs = clampSeekPosition(activeDecoder.positionMs(), durationMs)
+                val isBuffering = activeDecoder.isBuffering()
+                state.value = PlaybackState.Playing(item, positionMs, durationMs, isBuffering = isBuffering)
+                publishNowPlaying(
+                    item,
+                    if (isBuffering) AndroidMediaPlaybackState.STATE_BUFFERING else AndroidMediaPlaybackState.STATE_PLAYING,
+                    positionMs,
+                    durationMs,
+                )
+                return
+            }
+        }
+        closeCurrentDecoderSafely()
+        playCurrent(startPaused = true, startTracking = false)
     }
 
     private fun closeDecoderSafely(target: FfmpegDecoder?) {
@@ -1941,6 +2004,7 @@ class PlaybackService : Service() {
         cleanEofRetriedPositionMs = -1L
         currentStreamSongId?.let { notePreviewPlayback(it) }
 
+        decoderTrackId = incoming.trackId
         state.value = PlaybackState.Playing(incoming, positionMs, durationMs)
         enqueueListening(listeningTracker.finish(PlaybackEndReason.COMPLETED, System.currentTimeMillis(), SystemClock.elapsedRealtime()))
         enqueueListening(listeningTracker.start(incoming.trackId, positionMs, System.currentTimeMillis(), SystemClock.elapsedRealtime()))
@@ -1966,40 +2030,66 @@ class PlaybackService : Service() {
     private fun tickPlaybackPosition() {
         if (!commandMutex.tryLock()) return
         try {
-            val current = state.value as? PlaybackState.Playing ?: return
-            val activeDecoder = decoder ?: return
-            val positionMs = clampSeekPosition(activeDecoder.positionMs(), current.durationMs)
+            tickPlaybackPositionLocked(forceSessionUpdate = false, allowSideEffects = true)
+        } finally {
+            commandMutex.unlock()
+        }
+    }
+
+    private fun tickPlaybackPositionLocked(
+        forceSessionUpdate: Boolean,
+        allowSideEffects: Boolean,
+    ) {
+        val current = state.value as? PlaybackState.Playing ?: return
+        val activeDecoder = decoder ?: return
+        val positionMs = clampSeekPosition(activeDecoder.positionMs(), current.durationMs)
+        if (allowSideEffects) {
             val ab = abLoopState.value
             if (ab.isActive && ab.trackId == current.item.trackId && positionMs >= ab.pointB!!) {
                 seekCurrent(ab.pointA!!)
                 return
             }
-            val now = SystemClock.elapsedRealtime()
-            val nativeBuffering = activeDecoder.isBuffering()
-            if (!nativeBuffering) seekBufferingGraceUntilMs = 0L
-            val isBuffering = effectiveStreamBufferingState(nativeBuffering, now, seekBufferingGraceUntilMs)
-            if (currentStreamSongId != null) lastStreamPositionMs = positionMs
-            if (positionMs != current.positionMs || isBuffering != current.isBuffering) {
-                // 只在状态没被 seek/暂停改过时前移，避免用旧读数覆盖新位置。
-                state.update { latest ->
-                    if (latest is PlaybackState.Playing &&
-                        latest.item.trackId == current.item.trackId &&
-                        latest.positionMs == current.positionMs &&
-                        latest.isBuffering == current.isBuffering
-                    ) {
-                        latest.copy(positionMs = positionMs, isBuffering = isBuffering)
-                    } else {
-                        latest
-                    }
+        }
+        val now = SystemClock.elapsedRealtime()
+        val nativeBuffering = activeDecoder.isBuffering()
+        if (!nativeBuffering) seekBufferingGraceUntilMs = 0L
+        val isBuffering = effectiveStreamBufferingState(nativeBuffering, now, seekBufferingGraceUntilMs)
+        if (currentStreamSongId != null) lastStreamPositionMs = positionMs
+        if (positionMs != current.positionMs || isBuffering != current.isBuffering) {
+            // 只在状态没被 seek/暂停改过时前移，避免用旧读数覆盖新位置。
+            state.update { latest ->
+                if (latest is PlaybackState.Playing &&
+                    latest.item.trackId == current.item.trackId &&
+                    latest.positionMs == current.positionMs &&
+                    latest.isBuffering == current.isBuffering
+                ) {
+                    latest.copy(positionMs = positionMs, isBuffering = isBuffering)
+                } else {
+                    latest
                 }
             }
-            val bufferingChanged = isBuffering != current.isBuffering
-            if (!bufferingChanged && now - lastSessionPositionAtMs < 1_000L) return
-            lastSessionPositionAtMs = now
-            val sessionState = if (isBuffering) AndroidMediaPlaybackState.STATE_BUFFERING else AndroidMediaPlaybackState.STATE_PLAYING
-            mediaSession.setPlaybackState(androidPlaybackState(sessionState, positionMs))
-        } finally {
-            commandMutex.unlock()
+        }
+        if (!allowSideEffects) return
+        val bufferingChanged = isBuffering != current.isBuffering
+        if (!forceSessionUpdate && !bufferingChanged && now - lastSessionPositionAtMs < 1_000L) return
+        lastSessionPositionAtMs = now
+        val sessionState = if (isBuffering) AndroidMediaPlaybackState.STATE_BUFFERING else AndroidMediaPlaybackState.STATE_PLAYING
+        mediaSession.setPlaybackState(androidPlaybackState(sessionState, positionMs))
+    }
+
+    internal fun syncPositionFromForeground() {
+        if (commandMutex.tryLock()) {
+            try {
+                tickPlaybackPositionLocked(forceSessionUpdate = false, allowSideEffects = false)
+            } finally {
+                commandMutex.unlock()
+            }
+        } else {
+            scope.launch {
+                commandMutex.withLock {
+                    tickPlaybackPositionLocked(forceSessionUpdate = true, allowSideEffects = true)
+                }
+            }
         }
     }
 
@@ -2236,6 +2326,10 @@ class PlaybackService : Service() {
         @Volatile internal var isRunning = false
         @Volatile internal var activeInstance: PlaybackService? = null
         @Volatile internal var funFeaturesSettings = FunFeaturesSettings()
+
+        internal fun syncPositionNow() {
+            activeInstance?.syncPositionFromForeground()
+        }
 
         internal fun updateCassetteScrub(active: Boolean, pitchFactor: Float) {
             if (active && !funFeaturesSettings.cassetteMode) return

@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.exodidio.tune.R
+import com.exodidio.tune.ui.navigation.zoomSharedContainer
 import com.exodidio.tune.ui.theme.LocalTuneColors
 
 @Composable
@@ -42,6 +43,7 @@ fun ArtistRow(
     artworkPath: String? = null,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
+    zoomKey: String? = null,
 ) {
     val colors = LocalTuneColors.current
     val reduceMotion = LocalReduceMotion.current
@@ -75,6 +77,7 @@ fun ArtistRow(
         Box(
             modifier = Modifier
                 .size(48.dp)
+                .zoomSharedContainer(zoomKey, clipShape = CircleShape)
                 .clip(CircleShape)
                 .background(colors.glassElevated)
                 .border(0.5.dp, colors.borderGlass, CircleShape),

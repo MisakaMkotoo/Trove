@@ -29,7 +29,7 @@ class PlaylistDetailsContentTest {
             TuneTheme(themeMode = ThemeMode.Dark) {
                 PlaylistDetailsContent(
                     PlaylistDetailsUiState(
-                        playlist = LibraryPlaylist("mix", "Night drive", emptyList(), "{}"),
+                        playlist = LibraryPlaylist(id = "mix", name = "Night drive", trackIds = emptyList(), metadataJson = "{}"),
                         artworkPaths = listOf("one", "two", "three", "four"),
                     ),
                 )
@@ -45,7 +45,7 @@ class PlaylistDetailsContentTest {
             TuneTheme(themeMode = ThemeMode.Dark) {
                 PlaylistDetailsContent(
                     PlaylistDetailsUiState(
-                        playlist = LibraryPlaylist("mix", "Night drive", listOf("one", "two"), "{}"),
+                        playlist = LibraryPlaylist(id = "mix", name = "Night drive", trackIds = listOf("one", "two"), metadataJson = "{}"),
                         tracks = listOf(
                             LibraryTrack("one", "One", "Artist", metadataJson = """{"duration":60}"""),
                             LibraryTrack("two", "Two", "Artist", metadataJson = """{"duration":120}"""),
@@ -69,7 +69,7 @@ class PlaylistDetailsContentTest {
                 AnchoredPopupMenuHost(hazeState = null) {
                     PlaylistDetailsContent(
                         PlaylistDetailsUiState(
-                            playlist = LibraryPlaylist("mix", "Night drive", listOf(track.id), "{}"),
+                            playlist = LibraryPlaylist(id = "mix", name = "Night drive", trackIds = listOf(track.id), metadataJson = "{}"),
                             tracks = listOf(track),
                         ),
                         playbackQueue = PlaybackQueueSnapshot(activeTrackIds = listOf(track.id)),
@@ -92,7 +92,7 @@ class PlaylistDetailsContentTest {
                 AnchoredPopupMenuHost(hazeState = null) {
                     PlaylistDetailsContent(
                         PlaylistDetailsUiState(
-                            playlist = LibraryPlaylist("mix", "Night drive", listOf(track.id), "{}"),
+                            playlist = LibraryPlaylist(id = "mix", name = "Night drive", trackIds = listOf(track.id), metadataJson = "{}"),
                             tracks = listOf(track),
                         ),
                     )
@@ -113,7 +113,7 @@ class PlaylistDetailsContentTest {
         composeTestRule.setContent {
             TuneTheme(themeMode = ThemeMode.Dark) {
                 AnchoredPopupMenuHost(hazeState = null) {
-                    PlaylistDetailsContent(PlaylistDetailsUiState(LibraryPlaylist("mix", "Night drive", tracks.map { it.id }, "{}"), tracks))
+                    PlaylistDetailsContent(PlaylistDetailsUiState(LibraryPlaylist(id = "mix", name = "Night drive", trackIds = tracks.map { it.id }, metadataJson = "{}"), tracks))
                 }
             }
         }
@@ -131,7 +131,7 @@ class PlaylistDetailsContentTest {
             TuneTheme(themeMode = ThemeMode.Dark) {
                 AnchoredPopupMenuHost(hazeState = null) {
                     PlaylistDetailsContent(
-                        PlaylistDetailsUiState(playlist = LibraryPlaylist(FavoritesPlaylistId, "", emptyList(), "{}")),
+                        PlaylistDetailsUiState(playlist = LibraryPlaylist(id = FavoritesPlaylistId, name = "", trackIds = emptyList(), metadataJson = "{}")),
                     )
                 }
             }

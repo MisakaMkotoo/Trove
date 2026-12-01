@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -96,6 +97,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -112,7 +114,10 @@ internal fun FullScreenPlayerLyricsPanel(
     onTranslationToggle: () -> Unit = {},
     springStrength: Float = 170f,
     browseIdleReturnMs: Long = BrowseIdleReturnMs,
-    currentPositionMs: Long,
+    /** 高频播放位置：只由歌词内部的行判定/时钟读取，面板本身不随 tick 重组。 */
+    position: State<Long>,
+    /** 进入时的位置快照（普通 Long，避免组合期读取 position 造成订阅）。 */
+    initialPositionMs: Long = 0L,
     pendingSeekPositionMs: Long? = null,
     seekRequestId: Long = 0L,
     onSeek: (Long) -> Unit,
@@ -158,7 +163,6 @@ internal fun FullScreenPlayerLyricsPanel(
     val hasTranslation = remember(parsedLines) { parsedLines.any { it.secondary != null } }
     val lyricOffsets by LyricOffsetStore.offsets.collectAsStateWithLifecycle()
     val lyricOffsetMs = lyricOffsets[trackId] ?: 0L
-    val effectivePositionMs = (currentPositionMs - lyricOffsetMs).coerceAtLeast(0L)
     val effectivePendingSeekMs = pendingSeekPositionMs?.let { (it - lyricOffsetMs).coerceAtLeast(0L) }
     // 每次重绘都投最高刷新率：ARR 默认会把无触摸的自动滚动压到 60Hz。
     val view = LocalView.current
@@ -182,7 +186,9 @@ internal fun FullScreenPlayerLyricsPanel(
             syncedLines.isNotEmpty() -> SyncedLyricsList(
                 trackId,
                 syncedLines,
-                effectivePositionMs,
+                position,
+                initialPositionMs,
+                lyricOffsetMs,
                 effectivePendingSeekMs,
                 seekRequestId,
                 { lineMs -> onSeek((lineMs + lyricOffsetMs).coerceAtLeast(0L)) },
@@ -285,7 +291,9 @@ private fun LyricsLoadingState(modifier: Modifier) {
 private fun SyncedLyricsList(
     trackId: String,
     lines: List<PlayerLyricLine>,
-    currentPositionMs: Long,
+    position: State<Long>,
+    initialPositionMs: Long,
+    lyricOffsetMs: Long,
     pendingSeekPositionMs: Long?,
     seekRequestId: Long,
     onSeek: (Long) -> Unit,
@@ -346,15 +354,39 @@ private fun SyncedLyricsList(
     var activeIndexWhenLineSelected by remember(lines) { mutableStateOf<Int?>(null) }
     var selectedLineAnimationComplete by remember(lines) { mutableStateOf(false) }
     var isFollowingSelectedLine by remember(lines) { mutableStateOf(false) }
-    var returnedToForeground by remember(lines) { mutableStateOf(false) }
-    var previousPositionMs by remember(trackId) { mutableLongStateOf(currentPositionMs) }
+    var foregroundReturnNonce by remember(lines) { mutableLongStateOf(0L) }
+    var consumedForegroundReturnNonce by remember(lines) { mutableLongStateOf(0L) }
+    var foregroundReturnSnapUntilMs by remember(lines) { mutableLongStateOf(0L) }
+    var forceFollowReturn by remember(lines) { mutableStateOf(false) }
+    fun displayedPositionNow(): Long = displayedLyricsPositionMs(
+        (position.value - lyricOffsetMs).coerceAtLeast(0L),
+        pendingSeekPositionMs,
+    )
+    fun activeIndexAt(positionMs: Long): Int =
+        lines.indexOfLast { (it.timestampSeconds ?: Float.MAX_VALUE) <= positionMs / 1_000f }
+    // 首帧用进入时的位置快照，避免组合期读取 position 造成每 tick 订阅。
+    val displayedInitialMs = displayedLyricsPositionMs(
+        (initialPositionMs - lyricOffsetMs).coerceAtLeast(0L),
+        pendingSeekPositionMs,
+    )
+    var previousPositionMs by remember(trackId) { mutableLongStateOf(displayedInitialMs) }
     var browseIdleVersion by remember(lines) { mutableLongStateOf(0L) }
-    var browseReturnTicket by remember(lines) { mutableLongStateOf(0L) }
-    val displayedPositionMs = displayedLyricsPositionMs(currentPositionMs, pendingSeekPositionMs)
-    val lyricClock = rememberLyricClock(displayedPositionMs, isPlaying, trackKey = trackId)
-    val activeIndex = remember(lines, displayedPositionMs) {
-        lines.indexOfLast { (it.timestampSeconds ?: Float.MAX_VALUE) <= displayedPositionMs / 1_000f }
+    // 位置每 200ms 才变一次，这里只在"跨行"时更新索引，避免整张歌词列表随 tick 重组。
+    val activeIndexState = remember(lines, trackId) {
+        mutableIntStateOf(activeIndexAt(displayedInitialMs))
     }
+    LaunchedEffect(lines, trackId) {
+        snapshotFlow { activeIndexAt(displayedPositionNow()) }
+            .distinctUntilChanged()
+            .collect { activeIndexState.intValue = it }
+    }
+    val activeIndex = activeIndexState.intValue
+    val lyricClock = rememberLyricClock(
+        positionProvider = ::displayedPositionNow,
+        initialPositionMs = displayedInitialMs,
+        isPlaying = isPlaying,
+        trackKey = trackId,
+    )
     val latestActiveIndex by rememberUpdatedState(activeIndex)
     // 译文进度只驱动行高与透明度；锚点动画独立运行，不被切换打断。
     val translationProgress = remember { Animatable(if (translationVisible) 1f else 0f) }
@@ -422,21 +454,31 @@ private fun SyncedLyricsList(
 
     fun bottomSpacerPx(): Int = (viewportHeightPx - rowBottomPaddingPx).coerceAtLeast(0)
 
-    fun clampScroll(value: Float): Float {
+    fun maxScrollPx(): Float {
         val contentHeight = measuredHeights.sum() + topInsetPx + bottomSpacerPx()
-        val maxScroll = (contentHeight - viewportHeightPx).coerceAtLeast(0).toFloat()
-        return value.coerceIn(0f, maxScroll)
+        return (contentHeight - viewportHeightPx).coerceAtLeast(0).toFloat()
     }
+
+    fun clampScroll(value: Float): Float = value.coerceIn(0f, maxScrollPx())
+
+    fun followTargetScroll(index: Int): Float = clampedFollowTargetScroll(
+        targetTopPx = prefixTop(index),
+        focusScreenYPx = focusScreenY(index),
+        maxScrollPx = maxScrollPx(),
+    )
 
     fun currentScroll(): Float = when (scrollMode) {
         LyricsScrollMode.Browse -> clampScroll(browseScroll)
         LyricsScrollMode.Follow -> clampScroll(prefixTop(anchorIndex) - anchorScreenY)
     }
 
-    /** 过渡终点的屏幕 Y：锚点行固定在焦点高度，下方行随实时行高顺延。
-     *  注意 prefixTop 已包含顶部空区，放置时不再额外加 topInset。 */
-    fun finalScreenY(index: Int): Float =
-        prefixTop(index) - prefixTop(transitionIndex) + focusScreenY(transitionIndex)
+    /** 过渡终点的屏幕 Y：按实际可滚动范围钳位，防止最后一帧与 clampScroll 差出瞬变。 */
+    fun finalScreenY(index: Int): Float = clampedFollowFinalScreenY(
+        rowTopPx = prefixTop(index),
+        targetTopPx = prefixTop(transitionIndex),
+        focusScreenYPx = focusScreenY(transitionIndex),
+        maxScrollPx = maxScrollPx(),
+    )
 
     /** 某一行当前的屏幕 Y：过渡中按逐行弹簧进度插值到实时目标。 */
     fun rowScreenYAt(index: Int): Float {
@@ -460,9 +502,11 @@ private fun SyncedLyricsList(
     fun finishTransition() {
         if (!transitioning) return
         transitioning = false
+        val settledIndex = transitionIndex
+        val targetScroll = followTargetScroll(settledIndex)
         transitionLaunchScreenY = null
-        anchorIndex = transitionIndex
-        anchorScreenY = focusScreenY(transitionIndex)
+        anchorIndex = settledIndex
+        anchorScreenY = prefixTop(settledIndex) - targetScroll
         followCompletedRun = followRunId
     }
 
@@ -476,20 +520,22 @@ private fun SyncedLyricsList(
      */
     fun startFollow(index: Int, stiffness: Float = Float.NaN, snap: Boolean = false): Int {
         val effectiveStiffness = if (stiffness.isNaN()) springStrength else stiffness
-        val clampedIndex = index.coerceAtLeast(0)
+        val clampedIndex = index.coerceIn(0, (lines.size - 1).coerceAtLeast(0))
+        val targetScroll = followTargetScroll(clampedIndex)
+        val targetAnchorY = prefixTop(clampedIndex) - targetScroll
         if (snap) {
             scrollMode = LyricsScrollMode.Follow
             transitioning = false
             transitionLaunchScreenY = null
             anchorIndex = clampedIndex
-            anchorScreenY = focusScreenY(clampedIndex)
+            anchorScreenY = targetAnchorY
             followCompletedRun = followRunId
             followRunId += 1
             followCompletedRun = followRunId
             return followRunId
         }
         if (!transitioning && scrollMode == LyricsScrollMode.Follow && clampedIndex == anchorIndex &&
-            abs(anchorScreenY - focusScreenY(clampedIndex)) < 0.5f
+            abs(anchorScreenY - targetAnchorY) < 0.5f
         ) {
             return followRunId
         }
@@ -507,7 +553,7 @@ private fun SyncedLyricsList(
         return followRunId
     }
 
-    // 过渡时钟：每帧推进，各行按自己的刚度解析求值，2.4s 兜底收尾。
+    // 过渡时钟：每帧推进，按可见行实际残余误差收尾，避免固定时间截断导致尾帧瞬移。
     LaunchedEffect(followRunId) {
         if (followRunId == 0 || !transitioning) {
             followCompletedRun = followRunId
@@ -517,7 +563,35 @@ private fun SyncedLyricsList(
         while (transitioning && scrollMode == LyricsScrollMode.Follow) {
             val frame = withFrameNanos { it }
             transitionElapsedMs = ((frame - startedAt) / 1_000_000L).toFloat()
-            if (transitionElapsedMs >= 2_400f) break
+            val sec = transitionElapsedMs / 1_000f
+            val anchorProgress = springStepResponse(chaseStiffness(transitionStiffness, 0), sec)
+            val launch = transitionLaunchScreenY
+            var maxVisibleResidual = 0f
+            if (launch != null && viewportHeightPx > 0) {
+                val topLimit = -200f
+                val bottomLimit = viewportHeightPx + 200f
+                for (i in lines.indices) {
+                    val finalY = finalScreenY(i)
+                    val startY = launch.getOrElse(i) { finalY }
+                    if ((startY >= topLimit && startY <= bottomLimit) ||
+                        (finalY >= topLimit && finalY <= bottomLimit) ||
+                        i == transitionIndex
+                    ) {
+                        val distance = (i - transitionIndex).coerceAtLeast(0)
+                        val progress = springStepResponse(chaseStiffness(transitionStiffness, distance), sec)
+                        val residual = abs(finalY - startY) * (1f - progress).coerceAtLeast(0f)
+                        if (residual > maxVisibleResidual) maxVisibleResidual = residual
+                    }
+                }
+            }
+            if (isLyricsFollowAnimationSettled(
+                    elapsedMs = transitionElapsedMs,
+                    anchorProgress = anchorProgress,
+                    maxVisibleResidualPx = maxVisibleResidual,
+                )
+            ) {
+                break
+            }
         }
         if (transitioning) finishTransition() else followCompletedRun = followRunId
     }
@@ -532,13 +606,36 @@ private fun SyncedLyricsList(
         val top = prefixTop(index) - currentScroll()
         return top + measuredHeights[index] > 0f && top < viewportHeightPx
     }
+    var wasBackgrounded by remember(lifecycleOwner) { mutableStateOf(false) }
+    var pausedAtMs by remember(lifecycleOwner) { mutableLongStateOf(0L) }
     DisposableEffect(lifecycleOwner, lines) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                // A StateFlow collector receives only the latest position after a stopped
-                // activity resumes. Re-centre it even when the old active row is off-screen.
-                returnedToForeground = true
-                isBrowsing = false
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    wasBackgrounded = true
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    pausedAtMs = android.os.SystemClock.elapsedRealtime()
+                }
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val longPause = pausedAtMs > 0L && now - pausedAtMs > 500L
+                    if (wasBackgrounded || (event == Lifecycle.Event.ON_RESUME && longPause)) {
+                        wasBackgrounded = false
+                        pausedAtMs = 0L
+                        isBrowsing = false
+                        selectedLineIndex = null
+                        activeIndexWhenLineSelected = null
+                        selectedLineAnimationComplete = false
+                        isFollowingSelectedLine = false
+                        forceFollowReturn = false
+                        foregroundReturnNonce += 1L
+                        foregroundReturnSnapUntilMs = now + 450L
+                    } else if (event == Lifecycle.Event.ON_RESUME) {
+                        pausedAtMs = 0L
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -549,6 +646,8 @@ private fun SyncedLyricsList(
         selectedLineIndex = null
         activeIndexWhenLineSelected = null
         selectedLineAnimationComplete = false
+        forceFollowReturn = false
+        foregroundReturnSnapUntilMs = 0L
         hasPositionedInitialLine = false
         previousActiveIndex = null
         browseScroll = 0f
@@ -558,7 +657,7 @@ private fun SyncedLyricsList(
         transitionLaunchScreenY = null
         scrollMode = LyricsScrollMode.Follow
         anchorIndex = 0
-        anchorScreenY = focusScreenY(0)
+        anchorScreenY = prefixTop(0) - followTargetScroll(0)
         gravitySolver.clear()
         gravityLayouts.clear()
         lastGravityActiveIndex = latestActiveIndex
@@ -580,9 +679,11 @@ private fun SyncedLyricsList(
             gravityRenderVersion += 1
         }
     }
-    LaunchedEffect(trackId, currentPositionMs) {
-        if (shouldResetLyricsForReplay(previousPositionMs, currentPositionMs)) resetToStart()
-        previousPositionMs = currentPositionMs
+    LaunchedEffect(trackId) {
+        snapshotFlow { displayedPositionNow() }.collect { positionMs ->
+            if (shouldResetLyricsForReplay(previousPositionMs, positionMs)) resetToStart()
+            previousPositionMs = positionMs
+        }
     }
     LaunchedEffect(isUserDragging, isFollowingSelectedLine) {
         if (shouldEnterLyricsBrowseMode(isUserDragging, isFollowingSelectedLine)) isBrowsing = true
@@ -635,6 +736,9 @@ private fun SyncedLyricsList(
             // respects browse mode after a previous scroll.
             isBrowsing = false
             selectedLineIndex = null
+            forceFollowReturn = false
+            consumedForegroundReturnNonce = foregroundReturnNonce
+            foregroundReturnSnapUntilMs = 0L
             if (lyricsGravityEnabled) {
                 gravitySolver.clear()
                 gravityLayouts.clear()
@@ -644,7 +748,6 @@ private fun SyncedLyricsList(
             animateToActiveLine(activeIndex, LyricSeekStiffness)
             hasPositionedInitialLine = true
             previousActiveIndex = activeIndex
-            returnedToForeground = false
         }
     }
 
@@ -653,15 +756,10 @@ private fun SyncedLyricsList(
         val target = if (translationVisible) 1f else 0f
         val from = translationProgress.value
         if (from == target) return@LaunchedEffect
-        // 手动翻动歌词后切翻译：复用“回焦点”动画，把当前行带回正常位置。
+        // 手动翻动歌词后切翻译：复用统一的“回焦点”路径，避免与常规跟随并行触发两次动画。
         if (isBrowsing) {
             isBrowsing = false
-            val active = latestActiveIndex
-            if (active >= 0) {
-                hasPositionedInitialLine = true
-                previousActiveIndex = active
-                scope.launch { animateToActiveLine(active) }
-            }
+            forceFollowReturn = true
         }
         if (reduceMotion) {
             translationProgress.snapTo(target)
@@ -676,17 +774,8 @@ private fun SyncedLyricsList(
         if (!isBrowsing || isUserDragging) return@LaunchedEffect
         delay(browseIdleReturnMs.coerceAtLeast(500L))
         if (!isBrowsing || isUserDragging) return@LaunchedEffect
-        browseReturnTicket += 1
         isBrowsing = false
-    }
-    LaunchedEffect(browseReturnTicket) {
-        if (browseReturnTicket == 0L) return@LaunchedEffect
-        val target = latestActiveIndex
-        if (target >= 0) {
-            hasPositionedInitialLine = true
-            previousActiveIndex = target
-            animateToActiveLine(target)
-        }
+        forceFollowReturn = true
     }
 
     // Keep the tapped line in view and move it into the active slot before
@@ -710,18 +799,34 @@ private fun SyncedLyricsList(
             selectedLineIndex = null
         }
     }
-    LaunchedEffect(lines, activeIndex, isBrowsing, selectedLineIndex, returnedToForeground) {
+    LaunchedEffect(
+        lines,
+        activeIndex,
+        isBrowsing,
+        selectedLineIndex,
+        isFollowingSelectedLine,
+        foregroundReturnNonce,
+        forceFollowReturn,
+    ) {
         if (activeIndex < 0 || isBrowsing || selectedLineIndex != null || isFollowingSelectedLine) return@LaunchedEffect
         awaitMeasuredHeights()
-        if (!hasPositionedInitialLine) {
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val hasPendingReturn = foregroundReturnNonce > consumedForegroundReturnNonce
+        val snapForForeground = shouldSnapLyricsForForegroundReturn(
+            hasPendingReturn = hasPendingReturn,
+            nowElapsedMs = nowMs,
+            snapWindowUntilMs = foregroundReturnSnapUntilMs,
+        )
+        if (!hasPositionedInitialLine || snapForForeground) {
             startFollow(activeIndex, snap = true)
             hasPositionedInitialLine = true
-            returnedToForeground = false
+            consumedForegroundReturnNonce = foregroundReturnNonce
+            forceFollowReturn = false
         } else {
             val previousActiveLineInViewport = previousActiveIndex?.let(::isRowVisible) ?: false
-            if (shouldFollowLyricsActiveLine(previousActiveLineInViewport, returnedToForeground)) {
-                if (returnedToForeground) startFollow(activeIndex, snap = true) else animateToActiveLine(activeIndex)
-                returnedToForeground = false
+            if (forceFollowReturn || shouldFollowLyricsActiveLine(previousActiveLineInViewport, returnedToForeground = false)) {
+                forceFollowReturn = false
+                animateToActiveLine(activeIndex)
             }
         }
         previousActiveIndex = activeIndex
@@ -1237,3 +1342,36 @@ internal fun isLyricRowClickableWithinViewport(
     val rowBottomY = rowTopY + rowHeightPx.toFloat()
     return rowBottomY > 0f && rowTopY < cutoff
 }
+
+internal fun clampedFollowTargetScroll(
+    targetTopPx: Float,
+    focusScreenYPx: Float,
+    maxScrollPx: Float,
+): Float = (targetTopPx - focusScreenYPx).coerceIn(0f, maxScrollPx.coerceAtLeast(0f))
+
+internal fun clampedFollowFinalScreenY(
+    rowTopPx: Float,
+    targetTopPx: Float,
+    focusScreenYPx: Float,
+    maxScrollPx: Float,
+): Float = rowTopPx - clampedFollowTargetScroll(targetTopPx, focusScreenYPx, maxScrollPx)
+
+internal fun isLyricsFollowAnimationSettled(
+    elapsedMs: Float,
+    maxDurationMs: Float = 8_000f,
+    minDurationMs: Float = 120f,
+    anchorProgress: Float,
+    maxVisibleResidualPx: Float,
+    tolerancePx: Float = 0.35f,
+): Boolean {
+    if (elapsedMs >= maxDurationMs) return true
+    if (elapsedMs < minDurationMs) return false
+    return anchorProgress >= 0.999f && maxVisibleResidualPx <= tolerancePx
+}
+
+internal fun shouldSnapLyricsForForegroundReturn(
+    hasPendingReturn: Boolean,
+    nowElapsedMs: Long,
+    snapWindowUntilMs: Long,
+): Boolean = hasPendingReturn || (snapWindowUntilMs > 0L && nowElapsedMs <= snapWindowUntilMs)
+

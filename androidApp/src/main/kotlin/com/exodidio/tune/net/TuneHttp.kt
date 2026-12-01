@@ -2,6 +2,8 @@ package com.exodidio.tune.net
 
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -22,6 +24,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.ConnectionPool
+import okhttp3.Dns
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -34,15 +37,34 @@ import kotlin.coroutines.resumeWithException
  * 统一连接/读写超时与协程取消语义，避免各模块重复造 HttpURLConnection 轮子。
  */
 internal object TuneHttp {
-    private val sharedDispatcher = Dispatcher().apply {
-        maxRequests = 64
-        maxRequestsPerHost = 12
+    /**
+     * 按用途拆分并发池（参考 MeiloX）：API / 封面 / 音频互不抢占，
+     * 慢封面不会占满 API 槽位，音频流也不会被批量请求挤掉。
+     */
+    private fun dispatcher(max: Int) = Dispatcher().apply {
+        maxRequests = max
+        maxRequestsPerHost = max
     }
+
+    private val apiDispatcher = dispatcher(4)
+    private val artworkDispatcher = dispatcher(2)
+    private val audioDispatcher = dispatcher(2)
     private val sharedPool = ConnectionPool(10, 5, TimeUnit.MINUTES)
 
+    /**
+     * 优先 IPv4：部分网络通告了 IPv6 地址但上游不通，Android 默认优先 IPv6 会让
+     * 每个新连接先撞超时再回退，表现为整体加载极慢。无 A 记录时退回原结果，
+     * 保证 IPv6-only 网络仍可用。
+     */
+    private val ipv4PreferredDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> =
+            preferIpv4(Dns.SYSTEM.lookup(hostname))
+    }
+
     val baseClient: OkHttpClient = OkHttpClient.Builder()
-        .dispatcher(sharedDispatcher)
+        .dispatcher(apiDispatcher)
         .connectionPool(sharedPool)
+        .dns(ipv4PreferredDns)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
@@ -96,6 +118,29 @@ internal object TuneHttp {
             .followSslRedirects(followRedirects)
             .build()
     }
+
+    /** 封面/图片下载：独立 2 并发，避免拖慢 API。 */
+    fun artworkClient(
+        connectTimeoutMs: Long = 10_000L,
+        readTimeoutMs: Long = 15_000L,
+    ): OkHttpClient = baseClient.newBuilder()
+        .dispatcher(artworkDispatcher)
+        .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
+        .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
+        .build()
+
+    /** 音频流（播放代理）：独立 2 并发，不与浏览请求互相挤占。 */
+    fun audioClient(
+        connectTimeoutMs: Long = 10_000L,
+        readTimeoutMs: Long = 15_000L,
+        followRedirects: Boolean = true,
+    ): OkHttpClient = baseClient.newBuilder()
+        .dispatcher(audioDispatcher)
+        .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
+        .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
+        .followRedirects(followRedirects)
+        .followSslRedirects(followRedirects)
+        .build()
 
     /** 仅用于首次配对前向自签桌面端拉取公开 TLS 指纹。 */
     fun trustAllTlsClient(
@@ -169,8 +214,13 @@ internal object TuneHttp {
     }
 }
 
-internal suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->
-    cont.invokeOnCancellation { cancel() }
+/** 过滤为 IPv4 地址；没有 A 记录时保留原始结果（IPv6-only 网络兜底）。 */
+internal fun preferIpv4(addresses: List<InetAddress>): List<InetAddress> {
+    val ipv4 = addresses.filterIsInstance<Inet4Address>()
+    return ipv4.ifEmpty { addresses }
+}
+
+internal suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { cont ->    cont.invokeOnCancellation { cancel() }
     enqueue(
         object : Callback {
             override fun onFailure(call: Call, e: IOException) {

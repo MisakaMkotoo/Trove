@@ -1,5 +1,6 @@
 package com.exodidio.tune.ui.screens
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -69,11 +70,13 @@ import com.exodidio.tune.ui.components.LabeledCard
 import com.exodidio.tune.ui.components.LocalReduceMotion
 import com.exodidio.tune.ui.components.MaterialSymbol
 import com.exodidio.tune.ui.components.MaterialSymbols
+import com.exodidio.tune.ui.components.ReportScrollStateHeaderScroll
 import com.exodidio.tune.ui.components.TuneBottomSheet
 import com.exodidio.tune.ui.components.TuneDialog
 import com.exodidio.tune.ui.components.TunePillButton
 import com.exodidio.tune.ui.components.TunePillButtonVariant
 import com.exodidio.tune.ui.components.TuneRemoteImage
+import com.exodidio.tune.ui.components.TuneScrollablePageTitle
 import com.exodidio.tune.ui.components.TuneSegmentedTabBar
 import com.exodidio.tune.ui.components.TuneSwitch
 import com.exodidio.tune.ui.components.TuneTextField
@@ -89,28 +92,115 @@ import kotlinx.coroutines.launch
 internal fun AccountContent(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(),
+    canReturnAfterRelogin: Boolean = false,
+    onReLoginCompleted: () -> Unit = {},
 ) {
     val colors = LocalTuneColors.current
     val context = LocalContext.current
     val loggedIn by NeteaseRepository.loggedIn.collectAsStateWithLifecycle()
+    val sessionExpired by NeteaseRepository.sessionExpired.collectAsStateWithLifecycle()
     val info by NeteaseRepository.accountInfo.collectAsStateWithLifecycle()
     var webLoginMode by remember { mutableStateOf<NeteaseWebLoginMode?>(null) }
     var nativeLoginVisible by remember { mutableStateOf(false) }
     var confirmLogoutVisible by remember { mutableStateOf(false) }
+    var sawExpiredSession by remember { mutableStateOf(false) }
+    val reloginSuccessText = stringResource(R.string.netease_relogin_success)
+
+    LaunchedEffect(sessionExpired) {
+        if (sessionExpired) sawExpiredSession = true
+    }
 
     LaunchedEffect(loggedIn) {
         if (loggedIn) NeteaseRepository.loadAccountInfo()
     }
 
+    fun handleReloginCompletedIfNeeded() {
+        if (!sawExpiredSession) return
+        sawExpiredSession = false
+        Toast.makeText(context, reloginSuccessText, Toast.LENGTH_SHORT).show()
+        if (canReturnAfterRelogin) onReLoginCompleted()
+    }
+
+    val scrollState = rememberScrollState()
+    var titleHeightPx by remember { mutableIntStateOf(0) }
+    ReportScrollStateHeaderScroll(
+        scrollState = scrollState,
+        titleHeightPx = { titleHeightPx },
+        hasTitle = true,
+    )
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(contentPadding),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        TuneScrollablePageTitle(
+            title = stringResource(R.string.account_title),
+            scrollOffsetPx = { scrollState.value.toFloat() },
+            onHeightPxChanged = { titleHeightPx = it },
+        )
         if (loggedIn) {
             val historyReportEnabled by NeteaseRepository.historyReportEnabled.collectAsStateWithLifecycle()
+            if (sessionExpired) {
+                Card(contentPadding = PaddingValues(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        MaterialSymbol(
+                            symbol = MaterialSymbols.Info,
+                            contentDescription = null,
+                            size = 22.dp,
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = stringResource(R.string.netease_session_expired_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            Text(
+                                text = stringResource(R.string.netease_session_expired_account_desc),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textMuted,
+                            )
+                        }
+                    }
+                }
+                LabeledCard(label = stringResource(R.string.netease_relogin_action)) {
+                    ActionList(
+                        items = listOf(
+                            ActionListItem(
+                                labelRes = R.string.netease_login_phone,
+                                leadingSymbol = MaterialSymbols.Person,
+                                leadingIconTint = colors.primary,
+                                subtitle = stringResource(R.string.netease_login_phone_desc),
+                                onClick = { nativeLoginVisible = true },
+                            ),
+                            ActionListItem(
+                                labelRes = R.string.netease_login_qr,
+                                leadingIconRes = R.drawable.ic_account_qr,
+                                leadingIconTint = colors.textMain,
+                                subtitle = stringResource(R.string.netease_login_qr_desc),
+                                onClick = { webLoginMode = NeteaseWebLoginMode.Desktop },
+                            ),
+                            ActionListItem(
+                                labelRes = R.string.netease_login_web,
+                                leadingIconRes = R.drawable.ic_account_web,
+                                leadingIconTint = colors.textMuted,
+                                subtitle = stringResource(R.string.netease_login_web_desc),
+                                onClick = { webLoginMode = NeteaseWebLoginMode.Mobile },
+                            ),
+                        ),
+                        containerStyle = ActionListContainerStyle.Plain,
+                        dividerStyle = ActionListDividerStyle.InsetForLeadingIcon,
+                    )
+                }
+            }
             AccountProfileCard(info = info)
             LabeledCard(label = stringResource(R.string.account_section_info)) {
                 ActionList(
@@ -203,15 +293,20 @@ internal fun AccountContent(
     webLoginMode?.let { mode ->
         NeteaseWebLoginDialog(
             mode = mode,
+            clearExistingCookies = loggedIn || sessionExpired,
             onDismiss = { webLoginMode = null },
             onLoggedIn = { cookie ->
                 NeteaseRepository.saveLogin(context, cookie)
                 webLoginMode = null
+                handleReloginCompletedIfNeeded()
             },
         )
     }
     if (nativeLoginVisible) {
-        NeteaseNativeLoginSheet(onDismiss = { nativeLoginVisible = false })
+        NeteaseNativeLoginSheet(
+            onDismiss = { nativeLoginVisible = false },
+            onSuccess = ::handleReloginCompletedIfNeeded,
+        )
     }
     if (confirmLogoutVisible) {
         TuneDialog(
@@ -223,6 +318,7 @@ internal fun AccountContent(
             confirmVariant = TunePillButtonVariant.Destructive,
             onConfirm = {
                 confirmLogoutVisible = false
+                sawExpiredSession = false
                 NeteaseRepository.clearLogin(context)
             },
         )
@@ -316,7 +412,10 @@ private fun AccountTrailingValue(value: String) {
 
 /** 原生手机号密码 / 验证码登录；统一采用胶囊分段、TuneTextField 与 TunePillButton。 */
 @Composable
-private fun NeteaseNativeLoginSheet(onDismiss: () -> Unit) {
+private fun NeteaseNativeLoginSheet(
+    onDismiss: () -> Unit,
+    onSuccess: () -> Unit = {},
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val colors = LocalTuneColors.current
@@ -360,7 +459,10 @@ private fun NeteaseNativeLoginSheet(onDismiss: () -> Unit) {
             }
             busy = false
             result.fold(
-                onSuccess = { onDismiss() },
+                onSuccess = {
+                    onSuccess()
+                    onDismiss()
+                },
                 onFailure = { error ->
                     status = error.message?.takeIf(String::isNotBlank) ?: failedLabel
                 },

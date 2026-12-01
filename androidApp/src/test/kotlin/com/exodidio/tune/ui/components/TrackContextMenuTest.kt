@@ -44,6 +44,24 @@ class TrackContextMenuTest {
     }
 
     @Test
+    fun attachesNeteaseArtistIdsInOrderForMultiArtistTracks() {
+        val track = LibraryTrack(
+            id = "netease:1001",
+            title = "Duet",
+            artists = "周杰伦 / 费玉清",
+            metadataJson = """{"artists":[{"id":"local-a","name":"周杰伦"},{"id":"local-b","name":"费玉清"}],"neteaseArtistId":6452,"neteaseArtistIds":[6452,5781]}""",
+        )
+
+        assertEquals(
+            listOf(
+                TrackContextArtist("local-a", "周杰伦", neteaseArtistId = 6452L),
+                TrackContextArtist("local-b", "费玉清", neteaseArtistId = 5781L),
+            ),
+            trackContextArtists(track),
+        )
+    }
+
+    @Test
     fun ignoresMalformedOrMissingArtistMetadata() {
         assertEquals(
             emptyList<TrackContextArtist>(),

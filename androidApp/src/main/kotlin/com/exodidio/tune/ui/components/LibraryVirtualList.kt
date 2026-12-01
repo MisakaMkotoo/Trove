@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -133,6 +134,8 @@ fun <T> LibraryVirtualList(
     modifier: Modifier = Modifier,
     listHazeState: HazeState? = null,
     dividerTestTag: String? = null,
+    headerTitle: String? = null,
+    reportHeaderScroll: Boolean = headerTitle != null,
     filterKey: String? = null,
     filterActive: Boolean = false,
     hasAnyVisibleItems: Boolean = items.isNotEmpty(),
@@ -151,13 +154,23 @@ fun <T> LibraryVirtualList(
         enabled = filterContent != null,
     )
     val filterScrollConnection = pullDownFilterState.scrollConnection
+    var headerTitleHeightPx by remember { mutableIntStateOf(0) }
+    if (reportHeaderScroll) {
+        ReportLazyListHeaderScroll(
+            listState = listState,
+            titleHeightPx = { headerTitleHeightPx },
+            hasTitle = headerTitle != null,
+        )
+    }
 
     val colors = LocalTuneColors.current
-    val alphabeticalIndexEntries = remember(items, alphabeticalIndexKey, filterContent, leadingContent, alphabeticalIndexItemsPerLazyItem) {
+    val alphabeticalIndexEntries = remember(items, alphabeticalIndexKey, headerTitle, filterContent, leadingContent, alphabeticalIndexItemsPerLazyItem) {
         alphabeticalIndexKey?.let { indexKey ->
             alphabeticalIndexEntries(
                 values = items.map(indexKey),
-                itemOffset = (if (filterContent == null) 0 else 1) + (if (leadingContent == null) 0 else 1),
+                itemOffset = (if (headerTitle == null) 0 else 1) +
+                    (if (filterContent == null) 0 else 1) +
+                    (if (leadingContent == null) 0 else 1),
                 itemsPerLazyItem = alphabeticalIndexItemsPerLazyItem,
             )
         }.orEmpty()
@@ -180,6 +193,22 @@ fun <T> LibraryVirtualList(
                     state = listState,
                     contentPadding = contentPadding,
                 ) {
+                if (headerTitle != null) {
+                    item(key = "library-list-header-title", contentType = "library-list-header-title") {
+                        TuneScrollablePageTitle(
+                            title = headerTitle,
+                            scrollOffsetPx = {
+                                if (listState.firstVisibleItemIndex == 0) {
+                                    listState.firstVisibleItemScrollOffset.toFloat()
+                                } else {
+                                    Float.MAX_VALUE
+                                }
+                            },
+                            onHeightPxChanged = { headerTitleHeightPx = it },
+                            modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 10.dp),
+                        )
+                    }
+                }
                 item(key = "library-list-text-filter", contentType = "library-list-text-filter") {
                     LibraryTextFilterSlot(
                         state = pullDownFilterState,
@@ -221,7 +250,35 @@ fun <T> LibraryVirtualList(
     }
 
     if (!hasAnyVisibleItems) {
-        if (isLoaded) Box(modifier = modifier.fillMaxSize()) { emptyContent() }
+        if (isLoaded) {
+            if (headerTitle == null) {
+                Box(modifier = modifier.fillMaxSize()) { emptyContent() }
+            } else {
+                LazyColumn(
+                    modifier = modifier.fillMaxSize(),
+                    state = listState,
+                    contentPadding = contentPadding,
+                ) {
+                    item(key = "library-list-header-title", contentType = "library-list-header-title") {
+                        TuneScrollablePageTitle(
+                            title = headerTitle,
+                            scrollOffsetPx = {
+                                if (listState.firstVisibleItemIndex == 0) {
+                                    listState.firstVisibleItemScrollOffset.toFloat()
+                                } else {
+                                    Float.MAX_VALUE
+                                }
+                            },
+                            onHeightPxChanged = { headerTitleHeightPx = it },
+                            modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 10.dp),
+                        )
+                    }
+                    item(key = "library-list-empty-state", contentType = "library-list-empty-state") {
+                        Box(modifier = Modifier.fillMaxWidth().height(320.dp)) { emptyContent() }
+                    }
+                }
+            }
+        }
         return
     }
 
@@ -239,6 +296,22 @@ fun <T> LibraryVirtualList(
                 state = listState,
                 contentPadding = contentPadding,
             ) {
+            if (headerTitle != null) {
+                item(key = "library-list-header-title", contentType = "library-list-header-title") {
+                    TuneScrollablePageTitle(
+                        title = headerTitle,
+                        scrollOffsetPx = {
+                            if (listState.firstVisibleItemIndex == 0) {
+                                listState.firstVisibleItemScrollOffset.toFloat()
+                            } else {
+                                Float.MAX_VALUE
+                            }
+                        },
+                        onHeightPxChanged = { headerTitleHeightPx = it },
+                        modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 10.dp),
+                    )
+                }
+            }
             if (leadingContent != null) {
                 item(contentType = "library-list-leading-content") { leadingContent() }
             }

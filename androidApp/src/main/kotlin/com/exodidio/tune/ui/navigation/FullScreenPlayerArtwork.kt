@@ -311,53 +311,7 @@ private fun ArtworkNoveltyOverlays(
     val reduceMotion = LocalReduceMotion.current
     val showWear = vinylRingWearEnabled && vinylWearProgress > 0.01f && !isCompactPanelOpen
     if (showWear) {
-        val w = vinylWearProgress.coerceIn(0f, 1f)
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val minDim = minOf(size.width, size.height)
-            val center = Offset(size.width / 2f, size.height / 2f)
-            // Outer cardboard sleeve ring impression from repeated record handling.
-            drawCircle(
-                color = Color(0xFFF3EBDD).copy(alpha = 0.045f + 0.135f * w),
-                radius = minDim * 0.456f,
-                center = center,
-                style = Stroke(width = (8.dp.toPx() + 8.dp.toPx() * w)),
-            )
-            // Secondary subtle inner paper scuff ring.
-            drawCircle(
-                color = Color(0xFFE7DAC4).copy(alpha = 0.025f + 0.085f * w),
-                radius = minDim * 0.428f,
-                center = Offset(center.x + 1.5.dp.toPx(), center.y - 1.dp.toPx()),
-                style = Stroke(width = 3.5.dp.toPx()),
-            )
-            // Faint top & bottom edge cardboard rub.
-            val edgeBand = 12.dp.toPx()
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color(0xFFEDE2CE).copy(alpha = 0.09f * w), Color.Transparent),
-                    startY = 0f,
-                    endY = edgeBand,
-                ),
-            )
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(Color.Transparent, Color(0xFFEDE2CE).copy(alpha = 0.08f * w)),
-                    startY = (size.height - edgeBand).coerceAtLeast(0f),
-                    endY = size.height,
-                ),
-            )
-            // Gentle darkened edge vignette on aged sleeves.
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        Color.Transparent,
-                        Color(0xFF1A140F).copy(alpha = 0.14f * w),
-                    ),
-                    center = center,
-                    radius = minDim * 0.72f,
-                ),
-            )
-        }
+        ArtworkVinylWearOverlay(vinylWearProgress = vinylWearProgress)
     }
 
     val activeGyro = gyroSheenEnabled && !isCompactPanelOpen && !reduceMotion
@@ -456,7 +410,58 @@ private fun ArtworkNoveltyOverlays(
 }
 
 @Composable
-private fun ArtworkLayers(
+internal fun ArtworkVinylWearOverlay(vinylWearProgress: Float) {
+    val w = vinylWearProgress.coerceIn(0f, 1f)
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val minDim = minOf(size.width, size.height)
+        val center = Offset(size.width / 2f, size.height / 2f)
+        // Outer cardboard sleeve ring impression from repeated record handling.
+        drawCircle(
+            color = Color(0xFFF3EBDD).copy(alpha = 0.045f + 0.135f * w),
+            radius = minDim * 0.456f,
+            center = center,
+            style = Stroke(width = (8.dp.toPx() + 8.dp.toPx() * w)),
+        )
+        // Secondary subtle inner paper scuff ring.
+        drawCircle(
+            color = Color(0xFFE7DAC4).copy(alpha = 0.025f + 0.085f * w),
+            radius = minDim * 0.428f,
+            center = Offset(center.x + 1.5.dp.toPx(), center.y - 1.dp.toPx()),
+            style = Stroke(width = 3.5.dp.toPx()),
+        )
+        // Faint top & bottom edge cardboard rub.
+        val edgeBand = 12.dp.toPx()
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(Color(0xFFEDE2CE).copy(alpha = 0.09f * w), Color.Transparent),
+                startY = 0f,
+                endY = edgeBand,
+            ),
+        )
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(Color.Transparent, Color(0xFFEDE2CE).copy(alpha = 0.08f * w)),
+                startY = (size.height - edgeBand).coerceAtLeast(0f),
+                endY = size.height,
+            ),
+        )
+        // Gentle darkened edge vignette on aged sleeves.
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color.Transparent,
+                    Color.Transparent,
+                    Color(0xFF1A140F).copy(alpha = 0.14f * w),
+                ),
+                center = center,
+                radius = minDim * 0.72f,
+            ),
+        )
+    }
+}
+
+@Composable
+internal fun ArtworkLayers(
     artwork: FullScreenArtwork?,
     outgoingArtwork: FullScreenArtwork?,
     incomingArtwork: FullScreenArtwork?,

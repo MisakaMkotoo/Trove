@@ -4,6 +4,11 @@ import android.content.Context
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import coil3.ImageLoader
@@ -21,6 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.Interceptor
 import okhttp3.Response
 import okio.Path.Companion.toOkioPath
@@ -53,7 +59,7 @@ object TuneImages {
         val limit = NeteaseImageCache.sizeLimitMb(app) * 1024L * 1024L
         if (!force && loader != null && limit == diskLimitBytes) return
         loader?.shutdown()
-        val client = TuneHttp.client(connectTimeoutMs = 10_000L, readTimeoutMs = 15_000L)
+        val client = TuneHttp.artworkClient(connectTimeoutMs = 10_000L, readTimeoutMs = 15_000L)
             .newBuilder()
             .addInterceptor(RetryOnceInterceptor())
             .build()
@@ -108,6 +114,9 @@ private val ParamSizeRegex = Regex("param=\\d+y\\d+")
 /** 网易云 CDN 支持按尺寸取图；非 http 源（本地文件）原样返回。 */
 fun tuneSizedUrl(url: String, sizePx: Int): String {
     if (!url.startsWith("http", ignoreCase = true)) return url
+    // 动图（GIF/动态 WebP）不能套尺寸参数，否则会退化成静态首帧。
+    val path = url.substringBefore('?').lowercase()
+    if (path.endsWith(".gif") || path.endsWith(".webp")) return url
     if (ParamSizeRegex.containsMatchIn(url)) {
         return ParamSizeRegex.replace(url, "param=${sizePx}y$sizePx")
     }
@@ -116,10 +125,41 @@ fun tuneSizedUrl(url: String, sizePx: Int): String {
     return "$url${separator}param=${sizePx}y$sizePx"
 }
 
+private val animatedWebpCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+/** 判断本地封面文件是否是动态 WebP（RIFF/WEBP + ANIM 块）。读取 64 字节，只做一次。 */
+internal suspend fun isAnimatedWebpArtwork(path: String?): Boolean {
+    if (path.isNullOrBlank()) return false
+    animatedWebpCache[path]?.let { return it }
+    val animated = withContext(Dispatchers.IO) {
+        runCatching {
+            File(path).inputStream().use { stream ->
+                val header = ByteArray(64)
+                val read = stream.read(header)
+                if (read < 32) return@runCatching false
+                val riff = header.copyOfRange(0, 4).toString(Charsets.US_ASCII) == "RIFF"
+                val webp = header.copyOfRange(8, 12).toString(Charsets.US_ASCII) == "WEBP"
+                val anim = header.copyOfRange(0, read).toString(Charsets.ISO_8859_1).contains("ANIM")
+                riff && webp && anim
+            }
+        }.getOrDefault(false)
+    }
+    animatedWebpCache[path] = animated
+    return animated
+}
+
+@Composable
+internal fun rememberIsAnimatedWebpArtwork(path: String?): Boolean {
+    var animated by remember(path) { mutableStateOf(path?.let { animatedWebpCache[it] } ?: false) }
+    LaunchedEffect(path) {
+        animated = isAnimatedWebpArtwork(path)
+    }
+    return animated
+}
+
 /**
  * 远端图片：加载中/失败时显示 fallback，成功后覆盖；进入组合才发请求，离开即取消。
- */
-@Composable
+ */@Composable
 fun TuneRemoteImage(
     url: String?,
     sizePx: Int,
@@ -128,13 +168,18 @@ fun TuneRemoteImage(
     contentScale: ContentScale = ContentScale.Crop,
     fallback: (@Composable BoxScope.() -> Unit)? = null,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     Box(modifier) {
         fallback?.invoke(this)
         if (!url.isNullOrBlank()) {
+            val sizedUrl = tuneSizedUrl(url, sizePx)
             AsyncImage(
-                model = tuneSizedUrl(url, sizePx),
+                model = sizedUrl,
                 contentDescription = contentDescription,
                 contentScale = contentScale,
+                onSuccess = { state ->
+                    prewarmDominantColorFromRemoteImage(context, url, sizedUrl, state.result.image)
+                },
                 modifier = Modifier.matchParentSize(),
             )
         }

@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import com.exodidio.tune.AppIntent
 import com.exodidio.tune.AppStackPage
+import com.exodidio.tune.InsightDestinationModel
 import com.exodidio.tune.LibraryDestinationModel
 import com.exodidio.tune.netease.DiscoverPlaylist
 import com.exodidio.tune.netease.MineArtist
@@ -17,6 +18,7 @@ import com.exodidio.tune.netease.NeteaseRepository
 import com.exodidio.tune.player.PlaybackQueueSnapshot
 import com.exodidio.tune.sync.LibraryTrack
 import com.exodidio.tune.ui.components.TrackContextBottomSheetRequest
+import com.exodidio.tune.ui.screens.InsightContent
 import com.exodidio.tune.ui.screens.LibraryAlbumsContent
 import com.exodidio.tune.ui.screens.LibraryAlbumsUiState
 import com.exodidio.tune.ui.screens.LibraryArtistsContent
@@ -90,6 +92,8 @@ internal fun LibraryDestinationPages(
     onTrackFavoriteToggle: (String, Boolean) -> Unit,
     onTrackContextBottomSheet: (TrackContextBottomSheetRequest) -> Unit,
     onTracksRemovedFromLibrary: (List<String>) -> Unit,
+    insight: InsightDestinationModel = InsightDestinationModel(),
+    insightListState: LazyListState = rememberLazyListState(),
 ) {
     when (page) {
         AppStackPage.LibrarySearch -> LibrarySearchContent(
@@ -325,6 +329,7 @@ internal fun LibraryDestinationPages(
         AppStackPage.MineDownloads -> MineDownloadsContent(
             modifier = Modifier.fillMaxSize(),
             contentPadding = contentPadding,
+            hazeState = hazeState,
             listState = mineDownloadsListState,
             playbackQueue = visiblePlaybackQueue,
             onPlayTracks = onMinePlayTracks,
@@ -343,6 +348,7 @@ internal fun LibraryDestinationPages(
             onTrackAddToQueue = { onTrackAddToQueue(it.id) },
             onTrackFavoriteToggle = { track, favorite -> onTrackFavoriteToggle(track.id, favorite) },
             onTrackContextBottomSheet = onTrackContextBottomSheet,
+            onOpenAccount = { onIntent(AppIntent.OpenAccount) },
         )
         AppStackPage.NeteaseCloudDisk -> NeteaseCloudDiskContent(
             modifier = Modifier.fillMaxSize(),
@@ -355,6 +361,7 @@ internal fun LibraryDestinationPages(
             onTrackAddToQueue = { onTrackAddToQueue(it.id) },
             onTrackFavoriteToggle = { track, favorite -> onTrackFavoriteToggle(track.id, favorite) },
             onTrackContextBottomSheet = onTrackContextBottomSheet,
+            onOpenAccount = { onIntent(AppIntent.OpenAccount) },
         )
         AppStackPage.NeteasePlaylistDetails -> NeteasePlaylistDetailsContent(
             contentPadding = contentPadding,
@@ -363,9 +370,23 @@ internal fun LibraryDestinationPages(
             reduceTransparency = reduceTransparency,
             onOpenAlbum = { albumId -> onIntent(AppIntent.OpenAlbumDetails(albumId)) },
             onOpenArtist = { artistId -> onIntent(AppIntent.OpenArtistDetails(artistId)) },
+            onOpenAccount = { onIntent(AppIntent.OpenAccount) },
             onTrackContextBottomSheet = onTrackContextBottomSheet,
             onNavigateBack = { onIntent(AppIntent.NavigateBack) },
             onHeroColorChanged = onAlbumHeroColorChanged,
+        )
+        AppStackPage.SettingsInsight -> InsightContent(
+            state = insight.state,
+            listState = insightListState,
+            contentPadding = contentPadding,
+            onLibraryPeriodSelected = insight.onLibraryPeriodSelected,
+            onListeningPeriodSelected = insight.onListeningPeriodSelected,
+            onArtistClick = { onIntent(AppIntent.OpenArtistDetails(it)) },
+            onTrackClick = insight.onTrackClick,
+            onReportYearSelected = insight.onReportYearSelected,
+            onFootprintClick = insight.onFootprintClick,
+            modifier = Modifier.fillMaxSize(),
+            headerTitle = androidx.compose.ui.res.stringResource(com.exodidio.tune.R.string.settings_data_analysis),
         )
         else -> LibraryContent(
             modifier = Modifier.fillMaxSize(),
@@ -427,6 +448,7 @@ internal fun LibraryDestinationPages(
             onOpenArtists = { onIntent(AppIntent.OpenPageHere(AppStackPage.MineArtists)) },
             onOpenNeteaseArtist = onOpenNeteaseArtist,
             onOpenPlayRecords = { onIntent(AppIntent.OpenPageHere(AppStackPage.NeteasePlayRecords)) },
+            onOpenInsight = { onIntent(AppIntent.OpenPageHere(AppStackPage.SettingsInsight)) },
             onOpenAccount = { onIntent(AppIntent.OpenAccount) },
         )
     }

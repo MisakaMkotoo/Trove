@@ -601,4 +601,120 @@ class NeteaseNewFeaturesTest {
         assertEquals(listOf("ma2"), filterMineSavedAlbums(savedAlbums, "davis").map { it.id })
         assertEquals(2, filterMineSavedAlbums(savedAlbums, "BLUE").size)
     }
+
+    @Test
+    fun parseAccountInfoResponseDetectsExpirationAndGuestDowngradeWithoutFalsePositives() {
+        val valid = buildJsonObject {
+            put("code", 200)
+            put(
+                "account",
+                buildJsonObject {
+                    put("id", 123456L)
+                    put("userName", "1_13800138000")
+                    put("createTime", 1600000000000L)
+                },
+            )
+            put(
+                "profile",
+                buildJsonObject {
+                    put("userId", 123456L)
+                    put("nickname", "TestUser")
+                    put("avatarUrl", "https://example.com/a.jpg")
+                },
+            )
+        }
+        val parsed = NeteaseClient.parseAccountInfoResponse(valid)
+        assertEquals("123456", parsed.uid)
+        assertEquals("TestUser", parsed.nickname)
+
+        listOf(301, 302, 20001).forEach { code ->
+            val expired = buildJsonObject { put("code", code) }
+            val result = runCatching { NeteaseClient.parseAccountInfoResponse(expired) }
+            assertTrue("Expected LoginRequired for code=$code", result.exceptionOrNull() is NeteaseWriteException.LoginRequired)
+        }
+
+        val guestDowngrade = buildJsonObject {
+            put("code", 200)
+            put("account", JsonNull)
+            put("profile", JsonNull)
+        }
+        val downgradeResult = runCatching { NeteaseClient.parseAccountInfoResponse(guestDowngrade) }
+        assertTrue(downgradeResult.exceptionOrNull() is NeteaseWriteException.LoginRequired)
+
+        listOf(-460, 500).forEach { code ->
+            val serverErr = buildJsonObject {
+                put("code", code)
+                put("message", "Cheating")
+            }
+            val result = runCatching { NeteaseClient.parseAccountInfoResponse(serverErr) }
+            assertTrue("Expected ServerError for code=$code", result.exceptionOrNull() is NeteaseWriteException.ServerError)
+        }
+    }
+
+    @Test
+    fun inspectResponseAuthTriggersHookOnlyOnNonLoginAuthFailuresWithCookie() {
+        val previousHook = NeteaseWireTransport.onLoginRequiredResponse
+        val capturedCookies = mutableListOf<String?>()
+        NeteaseWireTransport.onLoginRequiredResponse = { cookie -> capturedCookies.add(cookie) }
+        try {
+            val code301 = buildJsonObject { put("code", 301) }
+            val code302 = buildJsonObject { put("code", 302) }
+            val code20001 = buildJsonObject { put("code", 20001) }
+            val codeAntiBot = buildJsonObject { put("code", -460) }
+            val codeOk = buildJsonObject { put("code", 200) }
+
+            NeteaseWireTransport.inspectResponseAuth("/api/v6/playlist/detail", code301, "MUSIC_U=abc")
+            NeteaseWireTransport.inspectResponseAuth("/api/nuser/account/get", code302, "MUSIC_U=def")
+            NeteaseWireTransport.inspectResponseAuth("/api/song/enhance/player/url/v1", code20001, "MUSIC_U=ghi")
+            assertEquals(listOf("MUSIC_U=abc", "MUSIC_U=def", "MUSIC_U=ghi"), capturedCookies)
+
+            capturedCookies.clear()
+            NeteaseWireTransport.inspectResponseAuth("/api/v6/playlist/detail", code301, null)
+            NeteaseWireTransport.inspectResponseAuth("/api/v6/playlist/detail", code301, "   ")
+            NeteaseWireTransport.inspectResponseAuth("/api/v6/playlist/detail", codeAntiBot, "MUSIC_U=abc")
+            NeteaseWireTransport.inspectResponseAuth("/api/v6/playlist/detail", codeOk, "MUSIC_U=abc")
+            NeteaseWireTransport.inspectResponseAuth("/api/login/cellphone", code301, "MUSIC_U=abc")
+            NeteaseWireTransport.inspectResponseAuth("/weapi/login/qrcode/check", code301, "MUSIC_U=abc")
+            assertTrue(capturedCookies.isEmpty())
+        } finally {
+            NeteaseWireTransport.onLoginRequiredResponse = previousHook
+        }
+    }
+
+    @Test
+    fun resolveHomeFeedErrorSuppressesGuestBlockLoginErrorsWhenPublicFeedExists() {
+        assertEquals(
+            null,
+            NeteaseFeedLoader.resolveHomeFeedError(
+                hasSession = false,
+                hasAnyContent = true,
+                blocksError = "需要登录网易云",
+                recommendSongsError = null,
+                recommendedError = null,
+                publicFallbackError = null,
+            ),
+        )
+        assertEquals(
+            "network timeout",
+            NeteaseFeedLoader.resolveHomeFeedError(
+                hasSession = false,
+                hasAnyContent = false,
+                blocksError = "需要登录网易云",
+                recommendSongsError = null,
+                recommendedError = null,
+                publicFallbackError = "network timeout",
+            ),
+        )
+        assertEquals(
+            "blocks failed",
+            NeteaseFeedLoader.resolveHomeFeedError(
+                hasSession = true,
+                hasAnyContent = true,
+                blocksError = "blocks failed",
+                recommendSongsError = null,
+                recommendedError = null,
+                publicFallbackError = null,
+            ),
+        )
+    }
 }

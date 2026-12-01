@@ -1,23 +1,32 @@
 package com.exodidio.tune.ui.navigation
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import com.exodidio.tune.AppDestination
 import com.exodidio.tune.AppDestinationModels
 import com.exodidio.tune.AppIntent
 import com.exodidio.tune.AppStackPage
+import com.exodidio.tune.R
 import com.exodidio.tune.StackPageEntry
 import com.exodidio.tune.player.PlaybackQueueSnapshot
 import com.exodidio.tune.settings.ControlStyle
@@ -26,7 +35,9 @@ import com.exodidio.tune.settings.PlayerTheme
 import com.exodidio.tune.settings.ThemeAccentColor
 import com.exodidio.tune.settings.ThemeMode
 import com.exodidio.tune.sync.LibraryTrack
+import com.exodidio.tune.ui.components.ReportScrollStateHeaderScroll
 import com.exodidio.tune.ui.components.TrackContextBottomSheetRequest
+import com.exodidio.tune.ui.components.TuneScrollablePageTitle
 import com.exodidio.tune.ui.screens.AboutContent
 import com.exodidio.tune.ui.screens.AppearanceContent
 import com.exodidio.tune.ui.screens.AppleBackdropSettingsContent
@@ -58,7 +69,6 @@ import dev.chrisbanes.haze.HazeState
 @Composable
 internal fun SettingsDestinationPages(
     currentPage: StackPageEntry,
-    stackPage: StackPageEntry,
     contentPadding: PaddingValues,
     hazeState: HazeState?,
     themeMode: ThemeMode,
@@ -74,10 +84,11 @@ internal fun SettingsDestinationPages(
     showComposers: Boolean,
     rememberTabPage: Boolean,
     mergeBottomBars: Boolean,
-    iconStyle: IconStyle = IconStyle.Material,
-    controlStyle: ControlStyle = ControlStyle.Frosted,
+    iconStyle: IconStyle = IconStyle.Apple,
+    featuredCardStyle: com.exodidio.tune.settings.FeaturedCardStyle = com.exodidio.tune.settings.FeaturedCardStyle.Pixel,
+    controlStyle: ControlStyle = ControlStyle.LiquidGlass,
     liquidGlassBlurDp: Float = com.exodidio.tune.settings.DefaultLiquidGlassBlurDp,
-    accentColor: ThemeAccentColor = ThemeAccentColor.Red,
+    accentColor: ThemeAccentColor = ThemeAccentColor.Blue,
     mergeMineAndLibrary: Boolean = false,
     destinations: AppDestinationModels,
     visibleTracks: List<LibraryTrack>,
@@ -90,7 +101,6 @@ internal fun SettingsDestinationPages(
     onTrackFavoriteToggle: (String, Boolean) -> Unit,
     onTrackContextBottomSheet: (TrackContextBottomSheetRequest) -> Unit,
     onTracksRemovedFromLibrary: (List<String>) -> Unit,
-    onSettingsContentScrolled: (Boolean) -> Unit,
     onEnterTerminalMode: () -> Unit = {},
 ) {
     val settings = destinations.settings
@@ -103,10 +113,15 @@ internal fun SettingsDestinationPages(
     val onInsightFootprintClick = destinations.insight.onFootprintClick
     key(currentPage.page) {
         val settingsScrollState = rememberScrollState()
-        LaunchedEffect(currentPage, stackPage, settingsScrollState.value) {
-            if (currentPage == stackPage) {
-                onSettingsContentScrolled(settingsScrollState.value > 0)
-            }
+        var titleHeightPx by remember { mutableIntStateOf(0) }
+        val isLazySettingsPage = currentPage.page == AppStackPage.SettingsDuplicates ||
+            currentPage.page == AppStackPage.SettingsInsight
+        if (!isLazySettingsPage) {
+            ReportScrollStateHeaderScroll(
+                scrollState = settingsScrollState,
+                titleHeightPx = { titleHeightPx },
+                hasTitle = true,
+            )
         }
         val layoutDirection = LocalLayoutDirection.current
         val settingsPageModifier = Modifier
@@ -119,9 +134,51 @@ internal fun SettingsDestinationPages(
                 bottom = contentPadding.calculateBottomPadding(),
             )
             .testTag("settings-page-scroll")
+        if (isLazySettingsPage) {
+            when (currentPage.page) {
+                AppStackPage.SettingsDuplicates -> LibraryDuplicatesContent(
+                    tracks = visibleTracks,
+                    listState = duplicatesListState,
+                    contentPadding = contentPadding,
+                    modifier = Modifier.fillMaxSize(),
+                    playbackQueue = visiblePlaybackQueue,
+                    onTrackClick = { track -> onTrackClick(track.id) },
+                    onTrackPlayNext = { track -> onTrackPlayNext(track.id) },
+                    onTrackAddToQueue = { track -> onTrackAddToQueue(track.id) },
+                    onTrackFavoriteToggle = { track, favorite -> onTrackFavoriteToggle(track.id, favorite) },
+                    onTrackAlbumClick = { track -> onIntent(AppIntent.OpenAlbumDetails(track.albumId)) },
+                    onTrackArtistClick = { artist -> onIntent(AppIntent.OpenArtistDetails(artist.id)) },
+                    onTrackContextBottomSheet = onTrackContextBottomSheet,
+                    onTracksRemovedFromLibrary = onTracksRemovedFromLibrary,
+                )
+                AppStackPage.SettingsInsight -> InsightContent(
+                    state = insightUiState,
+                    listState = insightListState,
+                    contentPadding = contentPadding,
+                    onLibraryPeriodSelected = onInsightLibraryPeriodSelected,
+                    onListeningPeriodSelected = onInsightListeningPeriodSelected,
+                    onArtistClick = { onIntent(AppIntent.OpenArtistDetails(it)) },
+                    onTrackClick = onInsightTrackClick,
+                    onReportYearSelected = onInsightReportYearSelected,
+                    onFootprintClick = onInsightFootprintClick,
+                    headerTitle = stringResource(R.string.settings_data_analysis),
+                    modifier = Modifier.fillMaxSize(),
+                )
+                else -> Unit
+            }
+        } else {
+        Column(
+            modifier = settingsPageModifier,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+        TuneScrollablePageTitle(
+            title = stringResource(currentPage.page.titleRes(AppDestination.Settings)),
+            scrollOffsetPx = { settingsScrollState.value.toFloat() },
+            onHeightPxChanged = { titleHeightPx = it },
+        )
         when (currentPage.page) {
             AppStackPage.SettingsAppearance -> AppearanceContent(
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
                 themeMode = themeMode,
                 accentColor = accentColor,
                 onAccentColorSelected = { selected ->
@@ -180,6 +237,10 @@ internal fun SettingsDestinationPages(
                 onIconStyleSelected = { style ->
                     onIntent(AppIntent.SetIconStyle(style))
                 },
+                featuredCardStyle = featuredCardStyle,
+                onFeaturedCardStyleSelected = { style ->
+                    onIntent(AppIntent.SetFeaturedCardStyle(style))
+                },
                 controlStyle = controlStyle,
                 onControlStyleSelected = { style ->
                     onIntent(AppIntent.SetControlStyle(style))
@@ -191,40 +252,40 @@ internal fun SettingsDestinationPages(
                 hazeState = hazeState,
             )
             AppStackPage.SettingsPlayerAppearance -> PlayerAppearanceContent(
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
                 playerTheme = playerTheme,
                 onPlayerThemeSelected = { theme ->
                     onIntent(AppIntent.SetPlayerTheme(theme))
                 },
                 adaptiveTextColor = settings.adaptiveTextColor,
                 onAdaptiveTextColorChanged = settings.onAdaptiveTextColorChanged,
-                onAppleBackdropSelected = {
-                    onIntent(AppIntent.OpenPage(AppStackPage.SettingsAppleBackdrop))
-                },
-                onDynamicBackdropSelected = {
-                    onIntent(AppIntent.OpenPage(AppStackPage.SettingsDynamicBackdrop))
-                },
                 keepScreenOn = keepScreenOn,
                 onKeepScreenOnChanged = { enabled ->
                     onIntent(AppIntent.SetKeepScreenOn(enabled))
                 },
-                lyricsFontLevel = lyricsFontLevel,
-                onLyricsFontLevelChanged = { level ->
-                    onIntent(AppIntent.SetLyricsFontLevel(level))
-                },
                 mediaNotificationStyle = settings.mediaNotificationStyle,
                 onMediaNotificationStyleSelected = settings.onMediaNotificationStyleChanged,
+                appleBackdrop = settings.appleBackdrop,
+                onAppleBackdropChanged = settings.onAppleBackdropChanged,
+                dynamicBackdrop = settings.dynamicBackdrop,
+                onDynamicBackdropChanged = settings.onDynamicBackdropChanged,
+                onMeshPresetsSelected = {
+                    onIntent(AppIntent.OpenPage(AppStackPage.SettingsDynamicBackdropMesh))
+                },
+                onLyricsSettingsSelected = {
+                    onIntent(AppIntent.OpenPage(AppStackPage.SettingsLyrics))
+                },
                 hazeState = hazeState,
             )
             AppStackPage.SettingsAppleBackdrop -> AppleBackdropSettingsContent(
                 settings = settings.appleBackdrop,
                 onSettingsChanged = settings.onAppleBackdropChanged,
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
             )
             AppStackPage.SettingsDynamicBackdrop -> DynamicBackdropSettingsContent(
                 settings = settings.dynamicBackdrop,
                 onSettingsChanged = settings.onDynamicBackdropChanged,
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
                 onMeshPresetsSelected = {
                     onIntent(AppIntent.OpenPage(AppStackPage.SettingsDynamicBackdropMesh))
                 },
@@ -232,7 +293,7 @@ internal fun SettingsDestinationPages(
             AppStackPage.SettingsDynamicBackdropMesh -> MeshPresetSelectionContent(
                 settings = settings.dynamicBackdrop,
                 onSettingsChanged = settings.onDynamicBackdropChanged,
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
             )
             AppStackPage.SettingsPlayback -> PlaybackSettingsContent(
                 audioQuality = settings.audioQuality,
@@ -243,7 +304,7 @@ internal fun SettingsDestinationPages(
                     onIntent(AppIntent.OpenPage(AppStackPage.SettingsSongTransition))
                 },
                 onPlaybackLyricsSelected = {
-                    onIntent(AppIntent.OpenPage(AppStackPage.SettingsPlaybackLyrics))
+                    onIntent(AppIntent.OpenPage(AppStackPage.SettingsLyrics))
                 },
                 onVolumeNormalizationSelected = {
                     onIntent(AppIntent.OpenPage(AppStackPage.SettingsVolumeNormalization))
@@ -255,15 +316,15 @@ internal fun SettingsDestinationPages(
                     onIntent(AppIntent.OpenPage(AppStackPage.SettingsFunFeatures))
                 },
                 hazeState = hazeState,
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
             )
             AppStackPage.SettingsFunFeatures -> FunFeaturesSettingsContent(
                 settings = settings.funFeatures,
                 onSettingsChanged = settings.onFunFeaturesChanged,
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
             )
             AppStackPage.SettingsDownload -> DownloadSettingsContent(
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
                 hazeState = hazeState,
             )
             AppStackPage.SettingsSongTransition -> SongTransitionContent(
@@ -274,7 +335,7 @@ internal fun SettingsDestinationPages(
                 onBlendArtworkDuringCrossfadeChanged = settings.onBlendArtworkDuringCrossfadeChanged,
                 gaplessPlayback = settings.gaplessPlayback,
                 onGaplessPlaybackChanged = settings.onGaplessPlaybackChanged,
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
             )
             AppStackPage.SettingsPlaybackLyrics -> LyricsPlaybackSettingsContent(
                 springStrength = settings.lyricsSettings.lyricSpringStrength,
@@ -286,14 +347,14 @@ internal fun SettingsDestinationPages(
                 autoFullscreenDelayMs = settings.lyricsSettings.lyricAutoFullscreenDelayMs,
                 onAutoFullscreenDelayChanged = settings.onLyricAutoFullscreenDelayChanged,
                 hazeState = hazeState,
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
             )
             AppStackPage.SettingsVolumeNormalization -> VolumeNormalizationContent(
                 normalizationAvailable = settings.normalizationAvailable,
                 normalization = settings.normalization,
                 onNormalizationChanged = settings.onNormalizationChanged,
                 hazeState = hazeState,
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
             )
             AppStackPage.SettingsEqualizer -> EqualizerContent(
                 settings = settings.equalizer,
@@ -301,20 +362,21 @@ internal fun SettingsDestinationPages(
                 onPresetSelected = settings.onEqualizerPresetSelected,
                 onBandChanged = settings.onEqualizerBandChanged,
                 hazeState = hazeState,
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
             )
             AppStackPage.SettingsIntegration -> IntegrationContent(
                 onServiceStatusSelected = { onIntent(AppIntent.OpenPage(AppStackPage.SettingsServiceStatus)) },
                 onNeteasePlaylistsSelected = { onIntent(AppIntent.OpenPage(AppStackPage.SettingsNeteasePlaylists)) },
-                modifier = settingsPageModifier,
+                onNcmImportSelected = { onIntent(AppIntent.OpenPage(AppStackPage.SettingsNcmImport)) },
+                modifier = Modifier.fillMaxWidth(),
                 hazeState = hazeState,
             )
             AppStackPage.SettingsServiceStatus -> ServiceStatusContent(
                 lyricsSettings = settings.lyricsSettings,
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
             )
             AppStackPage.SettingsStorage -> StorageManagementContent(
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
                 hazeState = hazeState,
                 onExportBackup = settings.onExportBackup,
                 onRestoreBackup = settings.onRestoreBackup,
@@ -332,50 +394,17 @@ internal fun SettingsDestinationPages(
                 onHiddenTracksSelected = {
                     onIntent(AppIntent.OpenPage(AppStackPage.SettingsHiddenTracks))
                 },
-                onDataAnalysisSelected = {
-                    onIntent(AppIntent.OpenPage(AppStackPage.SettingsInsight))
-                },
-                onNcmImportSelected = {
-                    onIntent(AppIntent.OpenPage(AppStackPage.SettingsNcmImport))
-                },
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
             )
             AppStackPage.SettingsNcmImport -> NcmImportContent(
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
             )
             AppStackPage.SettingsHiddenTracks -> HiddenTracksContent(
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
             )
             AppStackPage.SettingsNeteasePlaylists -> NeteasePlaylistsContent(
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
                 onOpenPlaylist = { onIntent(AppIntent.OpenPage(AppStackPage.NeteasePlaylistDetails)) },
-            )
-            AppStackPage.SettingsDuplicates -> LibraryDuplicatesContent(
-                tracks = visibleTracks,
-                listState = duplicatesListState,
-                contentPadding = contentPadding,
-                modifier = Modifier.fillMaxSize(),
-                playbackQueue = visiblePlaybackQueue,
-                onTrackClick = { track -> onTrackClick(track.id) },
-                onTrackPlayNext = { track -> onTrackPlayNext(track.id) },
-                onTrackAddToQueue = { track -> onTrackAddToQueue(track.id) },
-                onTrackFavoriteToggle = { track, favorite -> onTrackFavoriteToggle(track.id, favorite) },
-                onTrackAlbumClick = { track -> onIntent(AppIntent.OpenAlbumDetails(track.albumId)) },
-                onTrackArtistClick = { artist -> onIntent(AppIntent.OpenArtistDetails(artist.id)) },
-                onTrackContextBottomSheet = onTrackContextBottomSheet,
-                onTracksRemovedFromLibrary = onTracksRemovedFromLibrary,
-            )
-            AppStackPage.SettingsInsight -> InsightContent(
-                state = insightUiState,
-                listState = insightListState,
-                contentPadding = contentPadding,
-                onLibraryPeriodSelected = onInsightLibraryPeriodSelected,
-                onListeningPeriodSelected = onInsightListeningPeriodSelected,
-                onArtistClick = { onIntent(AppIntent.OpenArtistDetails(it)) },
-                onTrackClick = onInsightTrackClick,
-                onReportYearSelected = onInsightReportYearSelected,
-                onFootprintClick = onInsightFootprintClick,
-                modifier = Modifier.fillMaxSize(),
             )
             AppStackPage.SettingsLyrics -> LyricsContent(
                 settings = settings.lyricsSettings,
@@ -384,8 +413,20 @@ internal fun SettingsDestinationPages(
                 onSystemLyricModeChanged = settings.onSystemLyricModeChanged,
                 onStandaloneLyricNotificationChanged = settings.onStandaloneLyricNotificationChanged,
                 onHyperosSuperIslandChanged = settings.onHyperosSuperIslandChanged,
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
                 hazeState = hazeState,
+                lyricsFontLevel = lyricsFontLevel,
+                onLyricsFontLevelChanged = { level ->
+                    onIntent(AppIntent.SetLyricsFontLevel(level))
+                },
+                springStrength = settings.lyricsSettings.lyricSpringStrength,
+                onSpringStrengthChanged = settings.onLyricSpringStrengthChanged,
+                focusReturnDelayMs = settings.lyricsSettings.lyricFocusReturnDelayMs,
+                onFocusReturnDelayChanged = settings.onLyricFocusReturnDelayChanged,
+                autoFullscreen = settings.lyricsSettings.lyricAutoFullscreen,
+                onAutoFullscreenChanged = settings.onLyricAutoFullscreenChanged,
+                autoFullscreenDelayMs = settings.lyricsSettings.lyricAutoFullscreenDelayMs,
+                onAutoFullscreenDelayChanged = settings.onLyricAutoFullscreenDelayChanged,
                 onAutoAlignChanged = settings.onLyricsAutoAlignChanged,
                 onPerSongLyricsConfigChanged = settings.onPerSongLyricsConfigChanged,
                 onAutoSyncModelsSelected = {
@@ -393,10 +434,10 @@ internal fun SettingsDestinationPages(
                 },
             )
             AppStackPage.SettingsAutoSyncModels -> AutoSyncModelsContent(
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
             )
             AppStackPage.SettingsAbout -> AboutContent(
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
                 onOpenExternalUrl = { url ->
                     onIntent(AppIntent.OpenExternalUrl(url))
                 },
@@ -405,14 +446,14 @@ internal fun SettingsDestinationPages(
             AppStackPage.SettingsTabLayout -> TabLayoutContent(
                 visibleTabs = visibleTabs,
                 onVisibleTabsChanged = onVisibleTabsChanged,
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
                 mergeMineAndLibrary = mergeMineAndLibrary,
                 onMergeMineAndLibraryChanged = { enabled ->
                     onIntent(AppIntent.SetMergeMineAndLibrary(enabled))
                 },
             )
             else -> SettingsContent(
-                modifier = settingsPageModifier,
+                modifier = Modifier.fillMaxWidth(),
                 onAppearanceSelected = {
                     onIntent(AppIntent.OpenPage(AppStackPage.SettingsAppearance))
                 },
@@ -431,6 +472,9 @@ internal fun SettingsDestinationPages(
                 onMusicSyncSelected = {
                     onIntent(AppIntent.OpenPage(AppStackPage.SettingsMusicSync))
                 },
+                onDataAnalysisSelected = {
+                    onIntent(AppIntent.OpenPage(AppStackPage.SettingsInsight))
+                },
                 onStorageSelected = {
                     onIntent(AppIntent.OpenPage(AppStackPage.SettingsStorage))
                 },
@@ -438,6 +482,8 @@ internal fun SettingsDestinationPages(
                     onIntent(AppIntent.OpenPage(AppStackPage.SettingsAbout))
                 },
             )
+        }
+        }
         }
     }
 }

@@ -1,4 +1,4 @@
-rootProject.name = "Tune"
+rootProject.name = "Trove"
 
 pluginManagement {
     repositories {

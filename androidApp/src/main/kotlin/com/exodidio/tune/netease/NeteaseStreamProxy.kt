@@ -104,12 +104,13 @@ internal object NeteaseStreamProxy {
 
     @Volatile private var appContext: Context? = null
     @Volatile private var cache: SimpleCache? = null
+    @Volatile private var cacheDirPath: String? = null
     @Volatile private var databaseProvider: StandaloneDatabaseProvider? = null
     @Volatile private var upstreamRefresher: ((Long, (() -> Unit) -> Unit) -> String?)? = null
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val initMutex = Mutex()
     private val upstreamClient: OkHttpClient by lazy {
-        TuneHttp.client(
+        TuneHttp.audioClient(
             connectTimeoutMs = UpstreamConnectTimeoutMs,
             readTimeoutMs = UpstreamReadTimeoutMs,
             followRedirects = true,
@@ -147,6 +148,7 @@ internal object NeteaseStreamProxy {
     private fun openCacheLocked(context: Context, sizeMb: Int) {
         closeCacheLocked()
         val dir = File(context.filesDir, "netease-stream-cache-dir")
+        cacheDirPath = dir.absolutePath
         val provider = StandaloneDatabaseProvider(context)
         databaseProvider = provider
         val newCache = SimpleCache(dir, LeastRecentlyUsedCacheEvictor(sizeMb.toLong() * 1024 * 1024), provider)
@@ -278,6 +280,20 @@ internal object NeteaseStreamProxy {
         if (cacheable[songId] == false) return false
         val key = keyFor(songId)
         return runCatching { cache?.getCachedSpans(key)?.isNotEmpty() == true }.getOrDefault(false)
+    }
+
+    /** 只读查询歌曲在网易云流缓存中的本地文件路径（应在 IO 线程调用）。 */
+    fun cachedLocation(songId: Long): String? {
+        if (cacheable[songId] == false) return null
+        val spans = runCatching { cache?.getCachedSpans(keyFor(songId)) }.getOrNull().orEmpty()
+            .filter { it.isCached }
+        if (spans.isEmpty()) return null
+        val files = spans.mapNotNull { it.file }.filter { it.isFile && it.length() > 0L }.distinctBy { it.absolutePath }
+        return when (files.size) {
+            1 -> files.first().absolutePath
+            0 -> null
+            else -> cacheDirPath ?: files.first().parentFile?.absolutePath
+        }
     }
 
     /** 丢弃一首歌的缓存与上游状态（登录失效、发现试听残留或坏缓存时用）。 */

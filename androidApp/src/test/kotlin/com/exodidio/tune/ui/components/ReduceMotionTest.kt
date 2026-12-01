@@ -12,6 +12,12 @@ class ReduceMotionTest {
     }
 
     @Test
+    fun marqueeStaticWhenDisabled() {
+        assertEquals(false, shouldAnimateMarquee(travelPx = 200, reduceMotion = false, enabled = false))
+        assertEquals(true, shouldAnimateMarquee(travelPx = 200, reduceMotion = false, enabled = true))
+    }
+
+    @Test
     fun indicatorStaticWhenPausedOrReduced() {
         assertEquals(false, shouldAnimateIndicator(isPlaying = false, reduceMotion = false))
         assertEquals(false, shouldAnimateIndicator(isPlaying = true, reduceMotion = true))

@@ -124,6 +124,7 @@ internal fun LibraryAlbumsContent(
         contentPadding = listPadding,
         modifier = modifier.alpha(layoutAlpha.value),
         dividerTestTag = "album-row-divider",
+        headerTitle = stringResource(R.string.library_albums),
         filterKey = "albums",
         filterActive = uiState.filterQuery.isNotBlank(),
         filterContent = {
@@ -167,6 +168,7 @@ internal fun LibraryAlbumsContent(
                     horizontalContentPadding = 24.dp,
                     onClick = { albumId -> albumByIdMap[albumId]?.let { album -> onAlbumClick?.invoke(album) } },
                     onLongClick = { albumId -> contextAlbumId = albumId },
+                    zoomKeyPrefix = "album",
                     itemWrapper = { item, itemModifier, content ->
                         val album = albumByIdMap[item.id]
                         if (album == null) {
@@ -216,6 +218,7 @@ internal fun LibraryAlbumsContent(
                 artworkPath = album.artworkPath,
                 onClick = onAlbumClick?.let { callback -> { callback(album) } },
                 onLongClick = { contextAlbumId = album.id },
+                zoomKey = "album-cover:${album.id}",
             )
         }
     }

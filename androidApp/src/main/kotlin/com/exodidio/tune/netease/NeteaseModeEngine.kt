@@ -45,6 +45,7 @@ internal object NeteaseModeEngine {
     suspend fun prefetchHeartbeatPreview(
         context: Context,
         seedSongId: Long? = null,
+        force: Boolean = false,
     ) = withContext(Dispatchers.IO) {
         if (_heartbeatEnabled.value) return@withContext
         if (NeteaseRepository.cookie(context) == null) return@withContext
@@ -53,7 +54,7 @@ internal object NeteaseModeEngine {
                 ?: NeteaseRepository.playlistById(NeteaseRepository.LIKED_ID)?.entries?.firstOrNull()?.songId
                 ?: return@withContext
             val current = _heartbeatPreview.value
-            if (current.trackIds.isNotEmpty() && current.seed == seed) return@withContext
+            if (!force && current.trackIds.isNotEmpty() && current.seed == seed) return@withContext
             val requestVersion = previewRequestVersion.incrementAndGet()
             val entry = fetchNextHeartbeat(context, seed, startSongId = seed) ?: return@withContext
             if (_heartbeatEnabled.value || previewRequestVersion.get() != requestVersion) return@withContext
@@ -67,8 +68,8 @@ internal object NeteaseModeEngine {
     }
 
     /** 启动时预取漫游一批，仅用于卡片封面；点开时才真正播放。 */
-    suspend fun prefetchRoamPreview(context: Context) = withContext(Dispatchers.IO) {
-        if (_roamEnabled.value || _roamPreview.value.trackIds.isNotEmpty()) return@withContext
+    suspend fun prefetchRoamPreview(context: Context, force: Boolean = false) = withContext(Dispatchers.IO) {
+        if (_roamEnabled.value || (!force && _roamPreview.value.trackIds.isNotEmpty())) return@withContext
         if (NeteaseRepository.cookie(context) == null) return@withContext
         runCatching {
             val ids = fetchRoamBatch(context) ?: return@withContext
@@ -84,6 +85,7 @@ internal object NeteaseModeEngine {
     suspend fun prefetchSimilarPreview(
         context: Context,
         seedSongId: Long? = null,
+        force: Boolean = false,
     ) = withContext(Dispatchers.IO) {
         if (_similarEnabled.value) return@withContext
         if (NeteaseRepository.cookie(context) == null) return@withContext
@@ -93,7 +95,7 @@ internal object NeteaseModeEngine {
                 ?: NeteaseRepository.playlistById(NeteaseRepository.DAILY_ID)?.entries?.firstOrNull()?.songId
                 ?: return@withContext
             val current = _similarPreview.value
-            if (current.trackIds.isNotEmpty() && current.seed == seed) return@withContext
+            if (!force && current.trackIds.isNotEmpty() && current.seed == seed) return@withContext
             val version = similarPreviewRequestVersion.incrementAndGet()
             val ids = fetchSimilarBatch(context, seed, recordHistory = false) ?: return@withContext
             if (_similarEnabled.value || similarPreviewRequestVersion.get() != version) return@withContext

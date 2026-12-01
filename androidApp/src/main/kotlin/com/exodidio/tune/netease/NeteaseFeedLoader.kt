@@ -50,6 +50,8 @@ internal object NeteaseFeedLoader {
     val homeFeed: StateFlow<HomeFeedData> = _homeFeed.asStateFlow()
     private var homeFeedJob: Job? = null
     @Volatile private var homeFeedLoadedAt = 0L
+    /** 启动时恢复出的缓存（按账号 key），loadHomeFeed 直接复用，避免同一份 JSON 解码两次。 */
+    @Volatile private var restoredHomeFeedCache: Pair<String, CachedHomeFeed>? = null
 
     private val _mine = MutableStateFlow(MineData())
     val mine: StateFlow<MineData> = _mine.asStateFlow()
@@ -164,6 +166,7 @@ internal object NeteaseFeedLoader {
         searchGuessJob?.cancel()
         discoverLoadedAt = 0L
         homeFeedLoadedAt = 0L
+        restoredHomeFeedCache = null
         mineLoadedAt = 0L
         playRecordsLoadedAt = 0L
         recommendedPlaylistsLoadedAt = 0L
@@ -277,6 +280,10 @@ internal object NeteaseFeedLoader {
             val rankingsResult = rankingsJob.await()
             val blocksResult = blocksJob?.await()
             val newSongsResult = newSongsJob.await()
+            if (!cookie.isNullOrBlank()) {
+                NeteaseRepository.handleSessionResultError(blocksResult?.exceptionOrNull())
+                NeteaseRepository.handleSessionResultError(newSongsResult.exceptionOrNull())
+            }
 
             val rankings = rankingsResult.getOrNull().orEmpty().take(10).map { list ->
                 DiscoverPlaylist(
@@ -323,6 +330,27 @@ internal object NeteaseFeedLoader {
     }
 
     /**
+     * 冷启动立即恢复首页缓存：只依赖 cookie（同步读 SharedPreferences），
+     * 不排在本地曲库/网易云读盘和启动网络请求之后。播放索引登记依赖曲库加载，单独等。
+     */
+    fun restoreHomeFeedFromCache() {
+        val app = NeteaseRepository.appContext ?: return
+        NeteaseRepository.ioScope.launch {
+            if (_homeFeed.value.loaded) return@launch
+            val cacheKey = HomeFeedCache.ownerKey(NeteaseRepository.cookie(app))
+            val cached = HomeFeedCache.read(app, cacheKey) ?: return@launch
+            if (_homeFeed.value.loaded) return@launch
+            restoredHomeFeedCache = cacheKey to cached
+            _homeFeed.value = cached.feed.copy(loading = false, loaded = true, error = null)
+            homeFeedLoadedAt = cached.fetchedAt
+            AndroidSyncRuntime.syncStore.awaitLoaded()
+            AndroidSyncRuntime.syncStore.putPlaybackOnlyTracks(
+                cached.feed.sections.flatMap { it.songs } + (cached.feed.artistNew?.songs ?: emptyList()),
+            )
+        }
+    }
+
+    /**
      * 首页动态分区：整页块里的歌曲分区 + 推荐歌单（30 个）。
      * 分区标题/内容由服务端按账号下发，10 分钟内不重复请求。
      */
@@ -337,15 +365,45 @@ internal object NeteaseFeedLoader {
         homeFeedJob = NeteaseRepository.ioScope.launch {
             _homeFeed.update { it.copy(loading = true) }
             val cookie = NeteaseRepository.cookie(app)
+            val cacheKey = HomeFeedCache.ownerKey(cookie)
+            // 先出磁盘缓存：今天的缓存直接命中，不再联网（对齐 MeiloX 的每日 06:00 日界）。
+            val cached = if (force) {
+                null
+            } else {
+                restoredHomeFeedCache?.takeIf { it.first == cacheKey }?.second
+                    ?: HomeFeedCache.read(app, cacheKey)?.also { restoredHomeFeedCache = cacheKey to it }
+            }
+            if (cached != null) {
+                _homeFeed.value = cached.feed.copy(loading = false, loaded = true, error = null)
+                homeFeedLoadedAt = cached.fetchedAt
+                // 缓存恢复不会走 materialize：把歌曲重新登记进“仅播放”索引，否则播放服务解析不到 ID。
+                AndroidSyncRuntime.syncStore.putPlaybackOnlyTracks(
+                    cached.feed.sections.flatMap { it.songs } + (cached.feed.artistNew?.songs ?: emptyList()),
+                )
+                if (HomeFeedCache.isFresh(cached.fetchedAt, System.currentTimeMillis())) {
+                    Log.d("NeteaseRepo", "homeFeed from disk fresh age=${cached.fetchedAt}")
+                    return@launch
+                }
+                _homeFeed.update { it.copy(loading = true) }
+            }
+            val hasSession = !cookie.isNullOrBlank()
             val blocksJob = async { NeteaseClient.fetchHomeBlocks(cookie) }
-            val recommendedJob = async { NeteaseClient.fetchRecommendedResources(cookie) }
-            val recommendSongsJob = async { NeteaseClient.fetchRecommendSongs(cookie, limit = 30) }
+            // 按个人口味的每日推荐歌单/歌曲仅在登录态拉取，避免游客态发必败请求并在页面底部挂出“需登录”错误。
+            val recommendedJob = if (hasSession) async { NeteaseClient.fetchRecommendedResources(cookie) } else null
+            val recommendSongsJob = if (hasSession) async { NeteaseClient.fetchRecommendSongs(cookie, limit = 30) } else null
             val personalizedPlaylistsJob = async { NeteaseClient.fetchRecommendedPlaylists(cookie, limit = 12) }
+            val guestNewSongsJob = if (!hasSession) async { NeteaseClient.fetchNewSongs(null, limit = 18) } else null
 
             val blocksResult = blocksJob.await()
-            val recommendedResult = recommendedJob.await()
-            val recommendSongsResult = recommendSongsJob.await()
+            val recommendedResult = recommendedJob?.await()
+            val recommendSongsResult = recommendSongsJob?.await()
             val personalizedResult = personalizedPlaylistsJob.await()
+            val guestNewSongsResult = guestNewSongsJob?.await()
+            if (hasSession) {
+                listOfNotNull(blocksResult, recommendSongsResult, recommendedResult, personalizedResult).forEach { res ->
+                    res.exceptionOrNull()?.let { NeteaseRepository.handleSessionResultError(it) }
+                }
+            }
             val blocks = blocksResult.getOrNull().orEmpty()
 
             val blockSections = blocks
@@ -367,7 +425,7 @@ internal object NeteaseFeedLoader {
                 }
                 .filter { it.songs.isNotEmpty() }
             // “根据你喜爱的歌曲推荐”：整页块里没有对应分区，用登录态的每日推荐歌曲补上。
-            val favoriteSongs = materializeEntries(recommendSongsResult.getOrNull().orEmpty()).take(30)
+            val favoriteSongs = materializeEntries(recommendSongsResult?.getOrNull().orEmpty()).take(30)
             val favoriteSection = favoriteSongs.takeIf { it.isNotEmpty() }?.let { songs ->
                 HomeSongSection(
                     title = "",
@@ -375,14 +433,27 @@ internal object NeteaseFeedLoader {
                     songs = songs,
                 )
             }
-            val sections = blockSections + listOfNotNull(favoriteSection)
+            val guestFallbackSection = if (!hasSession && blockSections.isEmpty()) {
+                materializeEntries(guestNewSongsResult?.getOrNull().orEmpty())
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { songs ->
+                        HomeSongSection(
+                            title = "",
+                            titleRes = R.string.discover_section_new_songs,
+                            songs = songs,
+                        )
+                    }
+            } else {
+                null
+            }
+            val sections = blockSections + listOfNotNull(favoriteSection, guestFallbackSection)
             val artistBlock = blocks.firstOrNull {
                 it.code.contains("SUBSCRIBE", ignoreCase = true) || it.title.contains("关注")
             }
             val artistNew = artistBlock?.takeIf { it.songs.isNotEmpty() }?.let { block ->
                 HomeSongSection(block.title, songs = materializeEntries(block.songs).take(18))
             }
-            val recommended = recommendedResult.getOrNull().orEmpty().map { payload ->
+            val recommended = recommendedResult?.getOrNull().orEmpty().map { payload ->
                 DiscoverPlaylist(
                     id = payload.id,
                     name = payload.name,
@@ -415,7 +486,25 @@ internal object NeteaseFeedLoader {
                     )
                 }
             val exclusiveTitle = exclusiveBlock?.title?.takeIf { it.isNotBlank() && it != "推荐歌单" }.orEmpty()
+            val hasAnyFeedContent = sections.isNotEmpty() ||
+                artistNew != null ||
+                recommended.isNotEmpty() ||
+                exclusivePlaylists.isNotEmpty()
+            val resolvedError = resolveHomeFeedError(
+                hasSession = hasSession,
+                hasAnyContent = hasAnyFeedContent,
+                blocksError = blocksResult.exceptionOrNull()?.message,
+                recommendSongsError = recommendSongsResult?.exceptionOrNull()?.message,
+                recommendedError = recommendedResult?.exceptionOrNull()?.message,
+                publicFallbackError = personalizedResult.exceptionOrNull()?.message
+                    ?: guestNewSongsResult?.exceptionOrNull()?.message,
+            )
 
+            if (!hasAnyFeedContent && cached != null) {
+                // 刷新失败：保留旧内容，只挂错误提示（不清空首页）。
+                _homeFeed.value = cached.feed.copy(loading = false, loaded = true, error = resolvedError)
+                return@launch
+            }
             _homeFeed.value = HomeFeedData(
                 loading = false,
                 loaded = true,
@@ -424,19 +513,34 @@ internal object NeteaseFeedLoader {
                 recommended = recommended,
                 exclusiveTitle = exclusiveTitle,
                 exclusivePlaylists = exclusivePlaylists,
-                error = blocksResult.exceptionOrNull()?.message
-                    ?: recommendSongsResult.exceptionOrNull()?.message
-                    ?: recommendedResult.exceptionOrNull()?.message,
+                error = resolvedError,
             )
             homeFeedLoadedAt = System.currentTimeMillis()
+            restoredHomeFeedCache = null
+            // 只覆盖不删除：新数据成功才替换本账号的文件，其他账号/失败场景一律保留。
+            HomeFeedCache.write(app, cacheKey, _homeFeed.value)
             Log.d(
                 "NeteaseRepo",
-                "homeFeed sections=${sections.map { "${it.title.ifBlank { it.titleRes }}:${it.songs.size}" }} " +
+                "homeFeed hasSession=$hasSession sections=${sections.map { "${it.title.ifBlank { it.titleRes }}:${it.songs.size}" }} " +
                     "artist=${artistNew?.songs?.size} recommended=${recommended.size} exclusive=${exclusivePlaylists.size} " +
-                    "err=${blocksResult.exceptionOrNull()?.message ?: recommendSongsResult.exceptionOrNull()?.message ?: recommendedResult.exceptionOrNull()?.message}",
+                    "err=$resolvedError",
             )
             fillCovers(app, cookie, recommended + exclusivePlaylists)
         }
+    }
+
+    internal fun resolveHomeFeedError(
+        hasSession: Boolean,
+        hasAnyContent: Boolean,
+        blocksError: String?,
+        recommendSongsError: String?,
+        recommendedError: String?,
+        publicFallbackError: String?,
+    ): String? {
+        if (hasSession) {
+            return blocksError ?: recommendSongsError ?: recommendedError
+        }
+        return if (hasAnyContent) null else publicFallbackError
     }
 
     fun subscribeRecentTracks() {
@@ -524,6 +628,10 @@ internal object NeteaseFeedLoader {
             }
             val uid = accountResult.getOrNull()?.uid.orEmpty()
             val playlists = playlistsResult?.getOrNull().orEmpty()
+            accountResult.exceptionOrNull()?.let { NeteaseRepository.handleSessionResultError(it) }
+            playlistsResult?.exceptionOrNull()?.let { NeteaseRepository.handleSessionResultError(it) }
+            artistsResult.exceptionOrNull()?.let { NeteaseRepository.handleSessionResultError(it) }
+            albumsResult.exceptionOrNull()?.let { NeteaseRepository.handleSessionResultError(it) }
 
             fun convert(payload: NeteaseClient.UserPlaylistInfo) = DiscoverPlaylist(
                 id = payload.id,
@@ -842,6 +950,18 @@ internal object NeteaseFeedLoader {
             loading = true,
         )
         artistDetailJob = NeteaseRepository.ioScope.launch {
+            // 先出磁盘缓存；当日缓存命中且排序一致时不再联网（对齐首页 feed 策略）。
+            val diskCached = if (force) null else NeteaseArtistCache.read(app, cleanId)
+            if (diskCached != null && _artistDetail.value.artistId == cleanId) {
+                _artistDetail.value = diskCached.state.copy(loading = false)
+                AndroidSyncRuntime.syncStore.putPlaybackOnlyTracks(diskCached.state.songs)
+                if (NeteaseArtistCache.isFresh(diskCached) &&
+                    (order == null || order == diskCached.state.order)
+                ) {
+                    return@launch
+                }
+                _artistDetail.update { it.copy(loading = true) }
+            }
             val (detailRes, songsRes, albumsRes) = coroutineScope {
                 val dJob = async { NeteaseClient.fetchArtistDetail(cleanId, cookie) }
                 val sJob = async { NeteaseClient.fetchArtistSongsPage(cleanId, offset = 0, limit = 50, order = targetOrder, cookie = cookie) }
@@ -885,6 +1005,9 @@ internal object NeteaseFeedLoader {
                 albumsHasMore = albumsPage?.hasMore ?: false,
                 error = if (songs.isEmpty() && albums.isEmpty()) firstError else null,
             )
+            if (songs.isNotEmpty() || albums.isNotEmpty()) {
+                NeteaseArtistCache.write(app, _artistDetail.value)
+            }
         }
     }
 
@@ -995,9 +1118,16 @@ internal object NeteaseFeedLoader {
         }
         playRecordsJob = NeteaseRepository.ioScope.launch {
             _playRecords.update { it.copy(loading = true) }
-            val uid = NeteaseRepository.accountInfo.value?.uid?.takeIf(String::isNotBlank)
-                ?: NeteaseClient.fetchAccountInfo(cookie).getOrNull()?.also { NeteaseRepository.setAccountInfo(it) }?.uid
-                ?: ""
+            val existingUid = NeteaseRepository.accountInfo.value?.uid?.takeIf(String::isNotBlank)
+            val accountRes = if (existingUid == null) {
+                NeteaseClient.fetchAccountInfo(cookie).also { res ->
+                    res.getOrNull()?.let { NeteaseRepository.setAccountInfo(it) }
+                    res.exceptionOrNull()?.let { NeteaseRepository.handleSessionResultError(it) }
+                }
+            } else {
+                null
+            }
+            val uid = existingUid ?: accountRes?.getOrNull()?.uid ?: ""
             val (recentRes, weekRes, allRes) = coroutineScope {
                 val rJob = async { NeteaseClient.fetchRecentPlayedSongs(cookie, limit = 100) }
                 val wJob = async {
@@ -1009,6 +1139,9 @@ internal object NeteaseFeedLoader {
                     else NeteaseClient.fetchUserPlayRecords(uid, allTime = true, cookie = cookie)
                 }
                 Triple(rJob.await(), wJob.await(), aJob.await())
+            }
+            listOf(recentRes, weekRes, allRes).forEach { res ->
+                res.exceptionOrNull()?.let { NeteaseRepository.handleSessionResultError(it) }
             }
             fun convertRecords(items: List<NeteasePlayRecordPayload>): List<NeteasePlayRecordEntry> {
                 if (items.isEmpty()) return emptyList()
@@ -1148,6 +1281,7 @@ internal object NeteaseFeedLoader {
                     )
                 },
                 onFailure = { err ->
+                    NeteaseRepository.handleSessionResultError(err)
                     _cloudDisk.update {
                         it.copy(loading = false, loaded = true, error = err.message ?: "加载云盘失败")
                     }
@@ -1253,9 +1387,10 @@ internal object NeteaseFeedLoader {
             squareCatsLoaded = true
             NeteaseRepository.ioScope.launch {
                 NeteaseClient.fetchPlaylistCategories(cookie).onSuccess { catlist ->
-                    val hotOrFirst = catlist.categories.filter { it.hot }.ifEmpty { catlist.categories.take(20) }
+                    // 分类选择器走菜单，直接提供全量分类；热门排在前面。
+                    val ordered = catlist.categories.sortedByDescending { it.hot }
                     val items = listOf(NeteasePlaylistCategory(name = catlist.allCategory, hot = true)) +
-                        hotOrFirst.filterNot { it.name == catlist.allCategory }.map {
+                        ordered.filterNot { it.name == catlist.allCategory }.map {
                             NeteasePlaylistCategory(it.name, it.category, it.hot)
                         }
                     _discoverSquare.update { it.copy(categories = items) }

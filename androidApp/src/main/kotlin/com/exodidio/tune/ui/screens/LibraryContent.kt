@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,12 +51,14 @@ import com.exodidio.tune.sync.LibraryTrack
 import com.exodidio.tune.ui.components.HeroCard
 import com.exodidio.tune.ui.components.MaterialSymbol
 import com.exodidio.tune.ui.components.MaterialSymbols
+import com.exodidio.tune.ui.components.ReportLazyListHeaderScroll
 import com.exodidio.tune.ui.components.TrackContextArtist
 import com.exodidio.tune.ui.components.TrackContextMenu
 import com.exodidio.tune.ui.components.TrackContextBottomSheetRequest
 import com.exodidio.tune.ui.components.TuneSegmentedTabBar
 import com.exodidio.tune.ui.components.artworkBorder
 import com.exodidio.tune.ui.components.rememberArtworkThumbnail
+import com.exodidio.tune.ui.components.rootHeaderAnchoredDuringTopOverscroll
 import com.exodidio.tune.ui.theme.LocalTuneColors
 
 private val LibraryHorizontalPadding = 20.dp
@@ -104,6 +107,7 @@ internal fun LibraryContent(
     onOpenArtists: () -> Unit = {},
     onOpenNeteaseArtist: (MineArtist) -> Unit = {},
     onOpenPlayRecords: () -> Unit = {},
+    onOpenInsight: (() -> Unit)? = null,
     onOpenAccount: () -> Unit = {},
 ) {
     val colors = LocalTuneColors.current
@@ -117,14 +121,17 @@ internal fun LibraryContent(
     }
 
     val loggedIn by NeteaseRepository.loggedIn.collectAsStateWithLifecycle()
+    val sessionExpired by NeteaseRepository.sessionExpired.collectAsStateWithLifecycle()
+    val loginGeneration by NeteaseRepository.loginGeneration.collectAsStateWithLifecycle()
     val account by NeteaseRepository.accountInfo.collectAsStateWithLifecycle()
     val mine by NeteaseRepository.mine.collectAsStateWithLifecycle()
     val playRecords by NeteaseRepository.playRecords.collectAsStateWithLifecycle()
-    LaunchedEffect(mergedMode, loggedIn) {
+    LaunchedEffect(mergedMode, loggedIn, loginGeneration) {
         if (mergedMode && loggedIn) {
-            NeteaseRepository.loadAccountInfo()
-            NeteaseRepository.loadMine()
-            NeteaseRepository.loadPlayRecords()
+            val force = loginGeneration > 0
+            NeteaseRepository.loadAccountInfo(force = force)
+            NeteaseRepository.loadMine(force = force)
+            NeteaseRepository.loadPlayRecords(force = force)
         }
     }
     val neteaseRecentTracks by NeteaseRepository.recentTracks.collectAsStateWithLifecycle()
@@ -141,10 +148,13 @@ internal fun LibraryContent(
     var showCreateNeteasePlaylistSheet by remember { mutableStateOf(false) }
     var editingNeteasePlaylist by remember { mutableStateOf<DiscoverPlaylist?>(null) }
     var deletingNeteasePlaylist by remember { mutableStateOf<DiscoverPlaylist?>(null) }
+    ReportLazyListHeaderScroll(listState = listState, hasTitle = false)
+    val rootOverscroll = rememberOverscrollEffect()
 
     LazyColumn(
         state = listState,
         modifier = modifier,
+        overscrollEffect = rootOverscroll,
         contentPadding = PaddingValues(
             top = contentPadding.calculateTopPadding(),
             bottom = contentPadding.calculateBottomPadding(),
@@ -159,12 +169,14 @@ internal fun LibraryContent(
                     fontWeight = FontWeight.Bold,
                 ),
                 color = colors.textMain,
-                modifier = Modifier.padding(
-                    start = LibraryHorizontalPadding,
-                    end = LibraryHorizontalPadding,
-                    top = 8.dp,
-                    bottom = 12.dp,
-                ),
+                modifier = Modifier
+                    .rootHeaderAnchoredDuringTopOverscroll(rootOverscroll)
+                    .padding(
+                        start = LibraryHorizontalPadding,
+                        end = LibraryHorizontalPadding,
+                        top = 8.dp,
+                        bottom = 12.dp,
+                    ),
             )
         }
         item(key = "library-categories") {
@@ -216,6 +228,7 @@ internal fun LibraryContent(
         if (mergedMode && selectedMergedTab == 0) {
             mineNeteaseSections(
                 loggedIn = loggedIn,
+                sessionExpired = sessionExpired,
                 account = account,
                 mine = mine,
                 mergedHistorySongs = mergedHistorySongs,
@@ -239,6 +252,7 @@ internal fun LibraryContent(
                 onOpenPlayRecords = onOpenPlayRecords,
                 onOpenCloudDisk = { onCloudDiskSelected?.invoke() },
                 onOpenDownloads = { onDownloadsSelected?.invoke() },
+                onOpenInsight = onOpenInsight,
                 onOpenAccount = onOpenAccount,
                 onShowCreatePlaylist = { showCreateNeteasePlaylistSheet = true },
                 onEditPlaylist = { editingNeteasePlaylist = it },

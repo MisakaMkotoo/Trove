@@ -464,27 +464,22 @@ internal fun PlayerMoreActionsBottomSheet(
                             },
                         )
                     }
-                    if (neteaseArtistId != null) {
-                        val artistName = artists.firstOrNull()?.name ?: contextTrack.artists
+                    if (artists.size == 1) {
+                        val singleArtist = artists.single()
+                        val singleNeteaseId = singleArtist.neteaseArtistId ?: neteaseArtistId
                         add(
                             ContextActionMenuEntry.Action(
-                                label = stringResource(R.string.track_context_go_to_artist, artistName),
+                                label = stringResource(R.string.track_context_go_to_artist, singleArtist.name),
                                 symbol = MaterialSymbols.Person,
                             ) {
                                 onDismiss()
                                 onCloseFullscreenThen {
-                                    neteaseEntityActions.onOpenArtist(neteaseArtistId, artistName)
+                                    if (singleNeteaseId != null) {
+                                        neteaseEntityActions.onOpenArtist(singleNeteaseId, singleArtist.name)
+                                    } else {
+                                        onTrackGoToArtist(singleArtist.id)
+                                    }
                                 }
-                            },
-                        )
-                    } else if (artists.size == 1) {
-                        add(
-                            ContextActionMenuEntry.Action(
-                                label = stringResource(R.string.track_context_go_to_artist, artists.single().name),
-                                symbol = MaterialSymbols.Person,
-                            ) {
-                                onDismiss()
-                                onCloseFullscreenThen { onTrackGoToArtist(artists.single().id) }
                             },
                         )
                     } else if (artists.size > 1) {
@@ -495,6 +490,18 @@ internal fun PlayerMoreActionsBottomSheet(
                             ) {
                                 onDismiss()
                                 onTrackContextBottomSheet(TrackContextBottomSheetRequest.Artists(artists))
+                            },
+                        )
+                    } else if (neteaseArtistId != null && contextTrack.artists.isNotBlank()) {
+                        add(
+                            ContextActionMenuEntry.Action(
+                                label = stringResource(R.string.track_context_go_to_artist, contextTrack.artists),
+                                symbol = MaterialSymbols.Person,
+                            ) {
+                                onDismiss()
+                                onCloseFullscreenThen {
+                                    neteaseEntityActions.onOpenArtist(neteaseArtistId, contextTrack.artists)
+                                }
                             },
                         )
                     }
@@ -509,7 +516,8 @@ internal fun PlayerMoreActionsBottomSheet(
                     )
                 }
             }
-            ContextActionMenu(entries)
+            // 外层已经是 verticalScroll，这里不能再套一层滚动容器。
+            ContextActionMenu(entries, scrollable = false)
         }
     }
 }

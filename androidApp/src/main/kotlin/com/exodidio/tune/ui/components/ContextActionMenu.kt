@@ -15,7 +15,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -32,6 +34,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
@@ -51,29 +54,33 @@ internal sealed interface ContextActionMenuEntry {
         val enabled: Boolean = true,
         val destructive: Boolean = false,
         val filled: Boolean = false,
+        val selected: Boolean = false,
         val onClick: () -> Unit,
     ) : ContextActionMenuEntry
 }
 
 @Composable
-internal fun ContextActionMenu(entries: List<ContextActionMenuEntry>, modifier: Modifier = Modifier) {
+internal fun ContextActionMenu(
+    entries: List<ContextActionMenuEntry>,
+    modifier: Modifier = Modifier,
+    scrollable: Boolean = true,
+) {
     val colors = LocalTuneColors.current
-    val isLiquidGlass = LocalControlStyle.current == ControlStyle.LiquidGlass && !LocalReduceMotion.current
-    Column(modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+    Column(
+        modifier
+            .fillMaxWidth()
+            .then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+    ) {
         entries.forEachIndexed { index, entry ->
             when (entry) {
                 ContextActionMenuEntry.Divider -> {
-                    if (isLiquidGlass) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp)
-                                .height(0.5.dp)
-                                .background(colors.borderGlass.copy(alpha = 0.55f)),
-                        )
-                    } else {
-                        ActionListDivider(ActionListDividerStyle.FullWidth)
-                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 46.dp, end = 16.dp)
+                            .heightIn(min = 1.dp)
+                            .background(colors.borderGlass, RectangleShape),
+                    )
                 }
                 is ContextActionMenuEntry.Action -> ContextActionMenuAction(entry, actionKey = index)
             }
@@ -131,32 +138,44 @@ private fun ContextActionMenuAction(
             }
             .clip(pillShape)
             .background(animatedBg, pillShape)
-            .heightIn(min = 46.dp)
+            .heightIn(min = 44.dp)
             .semantics { contentDescription = entry.label }
             .clickable(
                 enabled = entry.enabled,
                 role = Role.Button,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = entry.onClick,
+                onClick = {
+                    if (hoverState == null || hoverState.canTriggerInteractions) {
+                        entry.onClick()
+                    }
+                },
             )
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         MaterialSymbol(
             entry.symbol,
             null,
-            size = 21.dp,
+            size = 18.dp,
             tint = contentColor.copy(alpha = if (entry.enabled) 1f else 0.45f),
             filled = entry.filled,
         )
         Text(
             entry.label,
-            modifier = Modifier.weight(1f).padding(start = 14.dp),
-            style = MaterialTheme.typography.bodyLarge,
+            modifier = Modifier.weight(1f).padding(start = 12.dp),
+            style = MaterialTheme.typography.bodyMedium,
             color = contentColor.copy(alpha = if (entry.enabled) 1f else 0.45f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+        if (entry.selected) {
+            MaterialSymbol(
+                MaterialSymbols.Check,
+                null,
+                size = 18.dp,
+                tint = colors.primary,
+            )
+        }
     }
 }

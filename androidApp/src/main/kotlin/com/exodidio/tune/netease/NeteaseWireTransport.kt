@@ -47,6 +47,29 @@ internal object NeteaseWireTransport {
     private val wnmcidAnchorMs: Long by lazy { System.currentTimeMillis() }
     val json = Json { ignoreUnknownKeys = true }
 
+    @Volatile
+    var onLoginRequiredResponse: ((cookie: String?) -> Unit)? = null
+
+    internal fun isLoginRequiredCode(code: Int?): Boolean =
+        code == 301 || code == 302 || code == 20001
+
+    internal fun inspectResponseAuth(path: String, root: JsonObject, cookie: String?) {
+        if (cookie.isNullOrBlank()) return
+        if (path.startsWith("/api/login/") ||
+            path.startsWith("/api/sms/") ||
+            path.startsWith("/api/w/login/") ||
+            path.contains("/weapi/login/") ||
+            path.contains("/weapi/sms/") ||
+            path.contains("/weapi/w/login/")
+        ) {
+            return
+        }
+        val code = root.stringOrNull("code")?.toIntOrNull()
+        if (isLoginRequiredCode(code)) {
+            onLoginRequiredResponse?.invoke(cookie)
+        }
+    }
+
     private data class WireIdentity(
         val nuid: String,
         val nmtid: String,
@@ -150,8 +173,10 @@ internal object NeteaseWireTransport {
         )
         suspend fun executeOnce(): JsonObject = client.executeCancellable(request) { response ->
             val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) throwHttpError("api", path, response.code, text)
-            json.parseToJsonElement(text) as? JsonObject ?: error("响应格式异常")
+            if (!response.isSuccessful) throwHttpError("api", path, response.code, text, cookie)
+            val root = json.parseToJsonElement(text) as? JsonObject ?: error("响应格式异常")
+            inspectResponseAuth(path, root, cookie)
+            root
         }
         return if (!retry) {
             executeOnce()
@@ -229,8 +254,9 @@ internal object NeteaseWireTransport {
         )
         suspend fun executeOnce(): Pair<JsonObject, List<String>> = client.executeCancellable(request) { response ->
             val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) throwHttpError("web", path, response.code, text)
+            if (!response.isSuccessful) throwHttpError("web", path, response.code, text, cookie)
             val root = json.parseToJsonElement(text) as? JsonObject ?: error("响应格式异常")
+            inspectResponseAuth(path, root, cookie)
             val cookies = response.headers("Set-Cookie")
             root to cookies
         }
@@ -294,6 +320,7 @@ internal object NeteaseWireTransport {
             mapOf("params" to params, "encSecKey" to encSecKey),
             fullCookie,
             retry = retry,
+            authCookie = cookie,
         )
     }
 
@@ -302,6 +329,7 @@ internal object NeteaseWireTransport {
         form: Map<String, String>,
         cookie: String?,
         retry: Boolean = true,
+        authCookie: String? = cookie,
     ): JsonObject {
         val body = FormBody.Builder().apply {
             form.forEach { (key, value) -> add(key, value) }
@@ -314,8 +342,10 @@ internal object NeteaseWireTransport {
         val client = TuneHttp.client(connectTimeoutMs = 10_000L, readTimeoutMs = 15_000L)
         suspend fun executeOnce(): JsonObject = client.executeCancellable(request) { response ->
             val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) throwHttpError("weapi", url, response.code, text)
-            json.parseToJsonElement(text) as? JsonObject ?: error("响应格式异常")
+            if (!response.isSuccessful) throwHttpError("weapi", url, response.code, text, authCookie)
+            val root = json.parseToJsonElement(text) as? JsonObject ?: error("响应格式异常")
+            inspectResponseAuth(url, root, authCookie)
+            root
         }
         return if (!retry) {
             executeOnce()
@@ -392,9 +422,10 @@ internal object NeteaseWireTransport {
         suspend fun executeOnce(): Pair<JsonObject, List<String>> = client.executeCancellable(request) { response ->
             val bytes = response.body?.bytes() ?: ByteArray(0)
             val decoded = decodeEapiResponse(bytes)
-            if (!response.isSuccessful) throwHttpError("eapi", path, response.code, decoded)
+            if (!response.isSuccessful) throwHttpError("eapi", path, response.code, decoded, cookie)
             val root = json.parseToJsonElement(decoded) as? JsonObject
                 ?: error("响应格式异常")
+            inspectResponseAuth(path, root, cookie)
             val cookies = response.headers("Set-Cookie")
             root to cookies
         }
@@ -469,7 +500,13 @@ internal object NeteaseWireTransport {
         }.toString()
     }
 
-    private fun throwHttpError(tag: String, path: String, httpCode: Int, bodyText: String): Nothing {
+    private fun throwHttpError(
+        tag: String,
+        path: String,
+        httpCode: Int,
+        bodyText: String,
+        cookie: String? = null,
+    ): Nothing {
         val snippet = bodyText.trim().take(300)
         Log.w("NeteaseWire", "$tag $path http=$httpCode body=$snippet")
         val parsed = runCatching { json.parseToJsonElement(bodyText) as? JsonObject }.getOrNull()
@@ -478,7 +515,8 @@ internal object NeteaseWireTransport {
             ?: parsed?.stringOrNull("msg")?.takeIf(String::isNotBlank)
         if (parsedCode != null && parsedCode != 200) {
             val message = rawMsg ?: "HTTP $httpCode (code=$parsedCode)"
-            if (parsedCode == 301 || parsedCode == 302) {
+            if (isLoginRequiredCode(parsedCode)) {
+                if (!cookie.isNullOrBlank()) onLoginRequiredResponse?.invoke(cookie)
                 throw NeteaseWriteException.LoginRequired(message)
             }
             throw NeteaseWriteException.ServerError(parsedCode, message)

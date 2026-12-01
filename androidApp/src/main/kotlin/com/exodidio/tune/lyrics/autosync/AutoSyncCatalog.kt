@@ -57,7 +57,7 @@ internal object AutoSyncCatalog {
     const val INDEX_URL = RELEASE_PREFIX + "android-models.json"
     const val INDEX_SHA256 = "4b7b54a6f436b4f74ac6028f3876477a2d7dffe13fba557f9649577354a0f0ed"
     private const val MAX_INDEX_BYTES = 1L shl 20
-    private const val USER_AGENT = "Tune-Android"
+    private const val USER_AGENT = "Trove-Android"
 
     /** Optional proxies for unreliable direct GitHub access, tried in order. */
     private val MIRROR_PREFIXES = listOf(

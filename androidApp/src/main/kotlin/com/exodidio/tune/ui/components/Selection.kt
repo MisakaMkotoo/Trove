@@ -64,6 +64,8 @@ fun <T> Selection(
     val colors = LocalTuneColors.current
     var expanded by remember { mutableStateOf(false) }
     val selectedOption = options.firstOrNull { it.value == selectedValue }
+    // 面板从“下拉标志”这个控件本身展开，而不是整行中心。
+    val valueAnchor = remember { TrackMenuAnchorCoordinates() }
 
     AnchoredPopupMenu(
         expanded = expanded,
@@ -73,12 +75,17 @@ fun <T> Selection(
         width = 252.dp,
         hazeState = hazeState,
         shape = RoundedCornerShape(28.dp),
+        anchorBoundsInRoot = if (expanded) valueAnchor.boundsInRoot() else null,
+        morphFromAnchor = true,
+        morphAnchorCenter = false,
+        morphBall = false,
         anchor = {
+            val valueModifier = Modifier.trackMenuAnchor(valueAnchor)
             if (labelRes == null) {
-                SelectionValue(selectedOption) { expanded = true }
+                SelectionValue(selectedOption, valueModifier) { expanded = true }
             } else ActionList(
                 items = listOf(ActionListItem(labelRes, trailingContent = {
-                    SelectionValue(selectedOption) { expanded = true }
+                    SelectionValue(selectedOption, valueModifier) { expanded = true }
                 })),
                 containerStyle = ActionListContainerStyle.Plain,
             )
@@ -208,7 +215,7 @@ private fun <T> SelectionMenu(
                 Text(
                     text = option.label.orEmpty().ifBlank { option.labelRes?.let { stringResource(it) }.orEmpty() },
                     modifier = Modifier.padding(start = 12.dp),
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = colors.textMain,
                 )
             }

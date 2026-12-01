@@ -66,6 +66,45 @@ class SettingsMusicSyncNavigationTest {
 
         assertEquals(AppStackPage.Root, viewModel.uiState.value.currentPage)
     }
+
+    @Test
+    fun `opening insight from mine keeps mine stack and pops back cleanly`() = runTest {
+        val viewModel = MainViewModel(MusicSyncFakeThemeModeStore())
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+        advanceUntilIdle()
+
+        viewModel.dispatch(AppIntent.SelectDestination(AppDestination.Mine))
+        viewModel.dispatch(AppIntent.OpenPageHere(AppStackPage.SettingsInsight))
+        advanceUntilIdle()
+
+        assertEquals(AppDestination.Mine, viewModel.uiState.value.selectedDestination)
+        assertEquals(AppStackPage.SettingsInsight, viewModel.uiState.value.currentPage)
+
+        viewModel.dispatch(AppIntent.NavigateBack)
+        advanceUntilIdle()
+
+        assertEquals(AppDestination.Mine, viewModel.uiState.value.selectedDestination)
+        assertEquals(AppStackPage.Root, viewModel.uiState.value.currentPage)
+    }
+
+    @Test
+    fun `opening ncm import and lyrics from settings pushes onto settings stack`() = runTest {
+        val viewModel = MainViewModel(MusicSyncFakeThemeModeStore())
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            viewModel.uiState.collect()
+        }
+
+        viewModel.dispatch(AppIntent.OpenPage(AppStackPage.SettingsNcmImport))
+        advanceUntilIdle()
+        assertEquals(AppDestination.Settings, viewModel.uiState.value.selectedDestination)
+        assertEquals(AppStackPage.SettingsNcmImport, viewModel.uiState.value.currentPage)
+
+        viewModel.dispatch(AppIntent.OpenPage(AppStackPage.SettingsLyrics))
+        advanceUntilIdle()
+        assertEquals(AppStackPage.SettingsLyrics, viewModel.uiState.value.currentPage)
+    }
 }
 
 private class MusicSyncFakeThemeModeStore(initialThemeMode: ThemeMode = ThemeMode.System) : ThemeModeStore {
@@ -89,6 +128,8 @@ private class MusicSyncFakeThemeModeStore(initialThemeMode: ThemeMode = ThemeMod
     override val liquidGlassBlurDp: Flow<Float> = kotlinx.coroutines.flow.MutableStateFlow(com.exodidio.tune.settings.DefaultLiquidGlassBlurDp)
     override val accentColor: Flow<ThemeAccentColor> = kotlinx.coroutines.flow.MutableStateFlow(ThemeAccentColor.Red)
     override val mergeMineAndLibrary: Flow<Boolean> = kotlinx.coroutines.flow.MutableStateFlow(false)
+    override val featuredCardStyle: Flow<com.exodidio.tune.settings.FeaturedCardStyle> =
+        kotlinx.coroutines.flow.MutableStateFlow(com.exodidio.tune.settings.FeaturedCardStyle.Smooth)
     override suspend fun setThemeMode(themeMode: ThemeMode) {
         mutableThemeMode.value = themeMode
     }
@@ -111,4 +152,5 @@ private class MusicSyncFakeThemeModeStore(initialThemeMode: ThemeMode = ThemeMod
     override suspend fun setLiquidGlassBlurDp(blurDp: Float) {}
     override suspend fun setAccentColor(accentColor: ThemeAccentColor) {}
     override suspend fun setMergeMineAndLibrary(enabled: Boolean) {}
+    override suspend fun setFeaturedCardStyle(style: com.exodidio.tune.settings.FeaturedCardStyle) {}
 }

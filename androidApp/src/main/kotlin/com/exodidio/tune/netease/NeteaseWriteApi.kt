@@ -529,7 +529,7 @@ internal object NeteaseWriteApi {
                 else -> "请求失败（$code）"
             }
         val message = if (rawMessage.contains(code.toString())) rawMessage else "$rawMessage (code=$code)"
-        if (code == 301 || code == 302) {
+        if (NeteaseWireTransport.isLoginRequiredCode(code)) {
             throw NeteaseWriteException.LoginRequired(message)
         }
         throw NeteaseWriteException.ServerError(code, message)

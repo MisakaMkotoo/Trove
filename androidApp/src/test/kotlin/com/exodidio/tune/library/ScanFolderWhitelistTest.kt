@@ -112,6 +112,23 @@ class ScanFolderWhitelistTest {
         assertTrue(isScanPathAllowed("  /storage/emulated/0/MUSIC/song.mp3  ", setOf("/storage/emulated/0/Music")))
     }
 
+    @Test
+    fun multiFolderWhitelistSupportsMultipleRootsAndClear() {
+        val migrated = resolveScanFolders(multi = null, single = "/storage/emulated/0/Music")
+        assertEquals(setOf("/storage/emulated/0/Music"), migrated)
+
+        val added = addScanFolderToSet(migrated, null, "/storage/emulated/0/Podcasts")
+        assertEquals(setOf("/storage/emulated/0/Music", "/storage/emulated/0/Podcasts"), added)
+        assertTrue(isScanPathAllowed("/storage/emulated/0/Music/a.flac", added))
+        assertTrue(isScanPathAllowed("/storage/emulated/0/Podcasts/b.mp3", added))
+        assertFalse(isScanPathAllowed("/storage/emulated/0/Download/c.mp3", added))
+
+        val afterRemove = removeScanFolderFromSet(added, null, "/storage/emulated/0/Music")
+        assertEquals(setOf("/storage/emulated/0/Podcasts"), afterRemove)
+        assertTrue(removeScanFolderFromSet(afterRemove, null, "/storage/emulated/0/Podcasts").isEmpty())
+        assertTrue(resolveScanFolders(multi = emptySet(), single = "/storage/emulated/0/Music").isEmpty())
+    }
+
     private fun mediaRow(dataPath: String?, relativePath: String?, displayName: String?): MediaRow =
         MediaRow(
             mediaId = 1L,

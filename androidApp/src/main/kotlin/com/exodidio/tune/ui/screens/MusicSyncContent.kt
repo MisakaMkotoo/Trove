@@ -8,9 +8,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,6 +22,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -38,6 +42,7 @@ import com.exodidio.tune.ui.components.ActionListDividerStyle
 import com.exodidio.tune.ui.components.ActionListItem
 import com.exodidio.tune.ui.components.HeroCard
 import com.exodidio.tune.ui.components.LabeledCard
+import com.exodidio.tune.ui.components.MaterialSymbol
 import com.exodidio.tune.ui.components.MaterialSymbols
 import com.exodidio.tune.ui.components.TuneSwitch
 import com.exodidio.tune.ui.theme.LocalTuneColors
@@ -55,8 +60,6 @@ internal fun MusicSyncContent(
     onShowComposersChanged: (Boolean) -> Unit = {},
     onDuplicatesSelected: () -> Unit = {},
     onHiddenTracksSelected: () -> Unit = {},
-    onDataAnalysisSelected: () -> Unit = {},
-    onNcmImportSelected: () -> Unit = {},
 ) {
     val colors = LocalTuneColors.current
     val context = LocalContext.current
@@ -68,7 +71,7 @@ internal fun MusicSyncContent(
     val scanFolders = remember(context.applicationContext) {
         ScanFolderPreferences(context.applicationContext)
     }
-    val folder by scanFolders.folder.collectAsState(initial = null)
+    val folders by scanFolders.folders.collectAsState(initial = emptySet())
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             try {
@@ -78,7 +81,7 @@ internal fun MusicSyncContent(
                 )
             } catch (_: Exception) {
             }
-            scope.launch { scanFolders.setFolder(uri.toString()) }
+            scope.launch { scanFolders.addFolder(uri.toString()) }
         }
     }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -86,7 +89,7 @@ internal fun MusicSyncContent(
         val rationale = activity?.shouldShowRequestPermissionRationale(audioPermission()) == true
         scope.launch {
             scanner.refreshPermission(granted, rationale)
-            if (granted) scanFolders.folder.first()?.let { scanner.scan(setOf(it)) } ?: scanner.scan(emptySet())
+            if (granted) scanner.scan(scanFolders.folders.first())
         }
     }
     LaunchedEffect(scanner) {
@@ -99,24 +102,30 @@ internal fun MusicSyncContent(
         if (context.checkSelfPermission(audioPermission()) == PackageManager.PERMISSION_GRANTED) {
             scope.launch {
                 scanner.refreshPermission(true, false)
-                val single = scanFolders.folder.first()
-                scanner.scan(if (single.isNullOrBlank()) emptySet() else setOf(single))
+                scanner.scan(scanFolders.folders.first())
             }
         } else {
             permissionLauncher.launch(audioPermission())
         }
     }
-    fun clearFolderSelection(previous: String?) {
-        if (previous?.startsWith("content://", ignoreCase = true) == true) {
+    fun releaseUriPermission(entry: String) {
+        if (entry.startsWith("content://", ignoreCase = true)) {
             try {
                 context.contentResolver.releasePersistableUriPermission(
-                    Uri.parse(previous),
+                    Uri.parse(entry),
                     Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
             } catch (_: Exception) {
             }
         }
-        scope.launch { scanFolders.clearFolder() }
+    }
+    fun removeFolderEntry(entry: String) {
+        releaseUriPermission(entry)
+        scope.launch { scanFolders.removeFolder(entry) }
+    }
+    fun clearAllFolders(previous: Set<String>) {
+        previous.forEach(::releaseUriPermission)
+        scope.launch { scanFolders.clearFolders() }
     }
     Column(
         modifier = modifier,
@@ -177,46 +186,64 @@ internal fun MusicSyncContent(
             }
             ActionListDivider(style = ActionListDividerStyle.FullWidth)
             Text(
-                text = stringResource(R.string.music_sync_folder_single_title),
+                text = stringResource(R.string.music_sync_folders_title),
                 style = MaterialTheme.typography.titleSmall,
                 color = colors.textMain,
                 modifier = Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp),
             )
-            if (folder.isNullOrBlank()) {
+            if (folders.isEmpty()) {
                 Text(
-                    text = stringResource(R.string.music_sync_folder_single_empty),
+                    text = stringResource(R.string.music_sync_folders_empty),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.textMuted,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             } else {
-                Text(
-                    text = scanPathForTreeUriString(folder!!) ?: folder!!,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textMain,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                )
+                val sortedFolders = remember(folders) { folders.sorted() }
+                sortedFolders.forEach { entry ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = scanPathForTreeUriString(entry) ?: entry,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textMain,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        )
+                        IconButton(onClick = { removeFolderEntry(entry) }) {
+                            MaterialSymbol(
+                                symbol = MaterialSymbols.Delete,
+                                contentDescription = stringResource(R.string.music_sync_folder_remove),
+                                size = 20.dp,
+                                tint = colors.textMuted,
+                            )
+                        }
+                    }
+                }
             }
             ActionListDivider(style = ActionListDividerStyle.FullWidth)
             ActionList(
                 items = buildList {
                     add(
                         ActionListItem(
-                            labelRes = if (folder.isNullOrBlank()) R.string.music_sync_folder_choose else R.string.music_sync_folder_change,
+                            labelRes = R.string.music_sync_folder_add,
                             leadingSymbol = MaterialSymbols.Add,
                             leadingIconTint = colors.primary,
                             onClick = { folderPicker.launch(null) },
                         ),
                     )
-                    if (!folder.isNullOrBlank()) {
+                    if (folders.isNotEmpty()) {
                         add(
                             ActionListItem(
                                 labelRes = R.string.music_sync_folder_clear,
                                 leadingSymbol = MaterialSymbols.Refresh,
                                 leadingIconTint = colors.textMuted,
-                                onClick = { clearFolderSelection(folder) },
+                                onClick = { clearAllFolders(folders) },
                             ),
                         )
                     }
@@ -275,16 +302,6 @@ internal fun MusicSyncContent(
                         labelRes = R.string.settings_hidden_tracks,
                         leadingSymbol = MaterialSymbols.FilterList,
                         onClick = onHiddenTracksSelected,
-                    ),
-                    ActionListItem(
-                        labelRes = R.string.settings_data_analysis,
-                        leadingSymbol = MaterialSymbols.BarChart,
-                        onClick = onDataAnalysisSelected,
-                    ),
-                    ActionListItem(
-                        labelRes = R.string.settings_ncm_import,
-                        leadingSymbol = MaterialSymbols.Album,
-                        onClick = onNcmImportSelected,
                     ),
                 ),
                 containerStyle = ActionListContainerStyle.Plain,

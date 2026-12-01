@@ -1,6 +1,7 @@
 package com.exodidio.tune.ui.navigation
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,13 +11,19 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -24,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
@@ -33,6 +41,7 @@ import com.exodidio.tune.AppDestination
 import com.exodidio.tune.AppDestinationModels
 import com.exodidio.tune.AppIntent
 import com.exodidio.tune.AppStackPage
+import com.exodidio.tune.R
 import com.exodidio.tune.StackPageEntry
 import com.exodidio.tune.netease.DiscoverPlaylist
 import com.exodidio.tune.netease.MineArtist
@@ -43,6 +52,7 @@ import com.exodidio.tune.settings.IconStyle
 import com.exodidio.tune.settings.PlayerTheme
 import com.exodidio.tune.settings.ThemeAccentColor
 import com.exodidio.tune.settings.ThemeMode
+import com.exodidio.tune.ui.components.LocalPageHeaderPageKey
 import com.exodidio.tune.ui.components.LocalTuneBackdrop
 import com.exodidio.tune.ui.components.StackPageLayout
 import com.exodidio.tune.ui.components.TrackContextBottomSheetRequest
@@ -164,10 +174,11 @@ internal fun AppDestinationContent(
     showComposers: Boolean = false,
     rememberTabPage: Boolean = true,
     mergeBottomBars: Boolean = true,
-    iconStyle: IconStyle = IconStyle.Material,
-    controlStyle: ControlStyle = ControlStyle.Frosted,
+    iconStyle: IconStyle = IconStyle.Apple,
+    featuredCardStyle: com.exodidio.tune.settings.FeaturedCardStyle = com.exodidio.tune.settings.FeaturedCardStyle.Pixel,
+    controlStyle: ControlStyle = ControlStyle.LiquidGlass,
     liquidGlassBlurDp: Float = com.exodidio.tune.settings.DefaultLiquidGlassBlurDp,
-    accentColor: ThemeAccentColor = ThemeAccentColor.Red,
+    accentColor: ThemeAccentColor = ThemeAccentColor.Blue,
     mergeMineAndLibrary: Boolean = false,
     mergedLibraryRootTab: Int = 0,
     onMergedLibraryRootTabSelected: (Int) -> Unit = {},
@@ -177,9 +188,11 @@ internal fun AppDestinationContent(
     onMergedArtistsTabSelected: (Int) -> Unit = {},
     onTracksRemovedFromLibrary: (List<String>) -> Unit = {},
     onAlbumHeroColorChanged: (Color) -> Unit = {},
-    onSettingsContentScrolled: (Boolean) -> Unit = {},
     onContentScroll: (ContentScrollDelta) -> Unit = {},
     onEnterTerminalMode: () -> Unit = {},
+    canReturnFromAccount: Boolean = false,
+    pageStateHolder: androidx.compose.runtime.saveable.SaveableStateHolder? = null,
+    pageEntryOwners: PageEntryOwners? = null,
 ) {
     val focusManager = LocalFocusManager.current
     // 横向滚动状态挂在 AppDestinationContent 上：进详情页返回不丢，进程退出才重置。
@@ -249,30 +262,38 @@ internal fun AppDestinationContent(
     val composerDetailsUiState = if (removedTrackIds.isEmpty()) library.details.composers else library.details.composers.copy(
         tracks = visibleTracksAfterRemoval(library.details.composers.tracks, removedTrackIds),
     )
-    val selectedAlbumDetails = remember(albumDetailsUiState, selectedAlbumId) {
-        selectedAlbumId?.let { albumDetailsUiStateFor(albumDetailsUiState, it) } ?: AlbumDetailsUiState()
+    // 详情数据用"最后一次非空 id"推导：返回清空选中值时内容保持到退场结束，
+    // Hero 共享元素才不会在动画第一帧消失（对齐网易云详情页的数据存活行为）。
+    val detailsAlbumId = rememberLastNonNullValue(selectedAlbumId)
+    val detailsPlaylistId = rememberLastNonNullValue(selectedPlaylistId)
+    val detailsArtistId = rememberLastNonNullValue(selectedArtistId)
+    val detailsFolderId = rememberLastNonNullValue(selectedFolderId)
+    val detailsGenreId = rememberLastNonNullValue(selectedGenreId)
+    val detailsComposerId = rememberLastNonNullValue(selectedComposerId)
+    val detailsSimilarSongId = rememberLastNonNullValue(selectedSimilarSongId)
+    val selectedAlbumDetails = remember(albumDetailsUiState, detailsAlbumId) {
+        detailsAlbumId?.let { albumDetailsUiStateFor(albumDetailsUiState, it) } ?: AlbumDetailsUiState()
     }
-    val selectedPlaylistDetails = remember(playlistDetailsUiState, selectedPlaylistId) {
-        selectedPlaylistId?.let { playlistDetailsUiStateFor(playlistDetailsUiState, it) } ?: PlaylistDetailsUiState()
+    val selectedPlaylistDetails = remember(playlistDetailsUiState, detailsPlaylistId) {
+        detailsPlaylistId?.let { playlistDetailsUiStateFor(playlistDetailsUiState, it) } ?: PlaylistDetailsUiState()
     }
-    val selectedArtistDetails = remember(artistDetailsUiState, selectedArtistId) {
-        selectedArtistId?.let { artistDetailsUiStateFor(artistDetailsUiState, it) } ?: ArtistDetailsUiState()
+    val selectedArtistDetails = remember(artistDetailsUiState, detailsArtistId) {
+        detailsArtistId?.let { artistDetailsUiStateFor(artistDetailsUiState, it) } ?: ArtistDetailsUiState()
     }
-    val selectedFolderDetails = remember(library.folders.allFolders, visibleTracks, selectedFolderId) {
-        selectedFolderId?.let { folderDetailsUiStateFor(library.folders.allFolders, visibleTracks, it) }
+    val selectedFolderDetails = remember(library.folders.allFolders, visibleTracks, detailsFolderId) {
+        detailsFolderId?.let { folderDetailsUiStateFor(library.folders.allFolders, visibleTracks, it) }
             ?: FolderDetailsUiState()
     }
-    val selectedGenreDetails = remember(genreDetailsUiState, selectedGenreId) {
-        selectedGenreId?.let { genreDetailsUiStateFor(genreDetailsUiState, it) } ?: GenreDetailsUiState()
+    val selectedGenreDetails = remember(genreDetailsUiState, detailsGenreId) {
+        detailsGenreId?.let { genreDetailsUiStateFor(genreDetailsUiState, it) } ?: GenreDetailsUiState()
     }
-    val selectedComposerDetails = remember(composerDetailsUiState, selectedComposerId) {
-        selectedComposerId?.let { composerDetailsUiStateFor(composerDetailsUiState, it) } ?: ComposerDetailsUiState()
+    val selectedComposerDetails = remember(composerDetailsUiState, detailsComposerId) {
+        detailsComposerId?.let { composerDetailsUiStateFor(composerDetailsUiState, it) } ?: ComposerDetailsUiState()
     }
     val colors = LocalTuneColors.current
     val destination = stackPage.destination
     val page = stackPage.page
     val currentOnContentScroll = rememberUpdatedState(onContentScroll)
-    val currentOnSettingsContentScrolled = rememberUpdatedState(onSettingsContentScrolled)
     val scrollConnection = remember {
         object : NestedScrollConnection {
             override fun onPostScroll(
@@ -303,24 +324,24 @@ internal fun AppDestinationContent(
     ) {
         // 子树本身就是被 layerBackdrop 捕获的源，屏蔽 LocalTuneBackdrop 防止内部组件自引用递归崩溃。
         CompositionLocalProvider(LocalTuneBackdrop provides null) {
-            StackPageLayout(
-            title = stringResource(page.titleRes(destination)),
-            hazeState = hazeState,
-            contentBottomPadding = navigationBottomPadding,
-            isContentScrolled = false,
-            onBackClick = if (page != AppStackPage.Root) {
-                { onIntent(AppIntent.NavigateBack) }
-            } else {
-                null
-            },
-            showHeader = false,
-            reserveHeaderSpace = !(page == AppStackPage.Root && (destination == AppDestination.Library || destination == AppDestination.Home || destination == AppDestination.Discover || destination == AppDestination.Mine)),
-        ) { modifier, contentPadding ->
+            SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
+            val pageSharedScope = this
             AnimatedContent(
                 targetState = stackPage,
-                modifier = modifier,
+                modifier = Modifier.fillMaxSize(),
                 transitionSpec = {
-                    if (targetState.destination != initialState.destination) {
+                    if (isSharedEntityDetailsPage(targetState.page) || isSharedEntityDetailsPage(initialState.page)) {
+                        // Hero 页：页面本身只做轻量淡换，缩放由 sharedBounds 的容器变形负责。
+                        if (isSharedEntityDetailsPage(targetState.page)) {
+                            fadeIn(animationSpec = tween(durationMillis = 140)) togetherWith
+                                fadeOut(animationSpec = tween(durationMillis = 140, delayMillis = 100))
+                        } else {
+                            // 退出方向：来源页照常淡入（不留白），落地卡片由 sharedBounds 延后出现，
+                            // 详情页保持到缩回结束再淡出。
+                            fadeIn(animationSpec = tween(durationMillis = 140)) togetherWith
+                                fadeOut(animationSpec = tween(durationMillis = 60, delayMillis = 300))
+                        }
+                    } else if (targetState.destination != initialState.destination) {
                         fadeIn(animationSpec = tween(durationMillis = 200)) togetherWith
                             fadeOut(animationSpec = tween(durationMillis = 200))
                     } else if (isForwardTransition(targetState, initialState)) {
@@ -337,9 +358,43 @@ internal fun AppDestinationContent(
                 },
                 label = "stack-page-content",
             ) { currentPage ->
+                val pageVisibilityScope = this
+                val guardedOnHeroColorChanged: (Color) -> Unit = { color ->
+                    if (currentPage == stackPage) onAlbumHeroColorChanged(color)
+                }
+                val entryKey = "${currentPage.destination.name}:${currentPage.page.name}:${currentPage.index}"
+                @Composable
+                fun PageBody(modifier: Modifier, contentPadding: PaddingValues) {
+                val neteasePlaylistId by NeteaseRepository.selectedPlaylistId.collectAsStateWithLifecycle()
+                val neteaseArtistId by NeteaseRepository.selectedArtistId.collectAsStateWithLifecycle()
+                val pageZoomKey = when (currentPage.page) {
+                    AppStackPage.PlaylistDetails -> selectedPlaylistId?.let { "playlist:$it" }
+                    AppStackPage.NeteasePlaylistDetails -> neteasePlaylistId?.let { "playlist:$it" }
+                    AppStackPage.AlbumDetails -> selectedAlbumId?.let { "album:$it" }
+                    AppStackPage.ArtistDetails -> selectedArtistId?.let { "artist:$it" }
+                    AppStackPage.NeteaseArtistDetails -> neteaseArtistId?.let { "artist:$it" }
+                    AppStackPage.ComposerDetails -> selectedComposerId?.let { "composer:$it" }
+                    AppStackPage.GenreDetails -> selectedGenreId?.let { "genre:$it" }
+                    AppStackPage.LibraryFolderDetails -> selectedFolderId?.let { "folder:$it" }
+                    else -> null
+                }
+                val pageZoomShape = rememberZoomCornerShape(pageVisibilityScope)
+                // 退场期间页面内容照常绘制（保 Hero 缩回动画），但触摸全部拦截：不误触旧页元素、不误播放。
+                val pageExiting = pageVisibilityScope.transition.targetState == EnterExitState.PostExit
+                CompositionLocalProvider(
+                    LocalPageHeaderPageKey provides currentPage,
+                    LocalSharedTransitionScope provides pageSharedScope,
+                    LocalPageAnimatedVisibilityScope provides pageVisibilityScope,
+                ) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
+                    modifier = modifier
+                        .zoomSharedContainer(
+                            pageZoomKey,
+                            clipShape = pageZoomShape,
+                            // 目标端：进入时快速淡入，离开时等缩回结束再淡出。
+                            enter = fadeIn(animationSpec = tween(durationMillis = 120)),
+                            exit = fadeOut(animationSpec = tween(durationMillis = 60, delayMillis = 300)),
+                        )
                         .background(colors.background)
                         .pointerInput(focusManager) {
                             detectTapGestures { focusManager.clearFocus() }
@@ -347,6 +402,20 @@ internal fun AppDestinationContent(
                 ) {
                     // 详情页在任何标签内都可打开：压在来源标签的栈上，返回时原路返回。
                     if (isSharedEntityDetailsPage(currentPage.page)) {
+                        Box(
+                            Modifier
+                                .matchParentSize()
+                                .pointerInput(pageExiting) {
+                                    if (!pageExiting) return@pointerInput
+                                    // Initial 阶段消费全部事件：子树里的列表行/点击处理器都收不到。
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                                            event.changes.forEach { it.consume() }
+                                        }
+                                    }
+                                },
+                        ) {
                         SharedEntityDetailsPage(
                             page = currentPage.page,
                             contentPadding = contentPadding,
@@ -355,7 +424,7 @@ internal fun AppDestinationContent(
                             library = library,
                             selectedAlbumId = selectedAlbumId,
                             selectedPlaylistId = selectedPlaylistId,
-                            selectedSimilarSongId = selectedSimilarSongId,
+                            selectedSimilarSongId = detailsSimilarSongId,
                             selectedArtistId = selectedArtistId,
                             selectedFolderId = selectedFolderId,
                             selectedGenreId = selectedGenreId,
@@ -372,22 +441,26 @@ internal fun AppDestinationContent(
                             composerDetailsListState = composerDetailsListState,
                             visiblePlaybackQueue = visiblePlaybackQueue,
                             onIntent = onIntent,
-                            onAlbumHeroColorChanged = onAlbumHeroColorChanged,
+                            onAlbumHeroColorChanged = guardedOnHeroColorChanged,
                             onTrackPlayNext = onTrackPlayNext,
                             onTrackAddToQueue = onTrackAddToQueue,
                             onTrackFavoriteToggle = onTrackFavoriteToggle,
                             onTrackContextBottomSheet = onTrackContextBottomSheet,
                         )
+                        }
                     } else {
                         when (currentPage.destination) {
                             AppDestination.Account -> AccountContent(
                                 modifier = Modifier.fillMaxSize(),
                                 contentPadding = contentPadding,
+                                canReturnAfterRelogin = canReturnFromAccount,
+                                onReLoginCompleted = { onIntent(AppIntent.NavigateBack) },
                             )
                             AppDestination.Search -> when (currentPage.page) {
                                 AppStackPage.Root -> LibrarySearchContent(
                                     uiState = searchUiState,
                                     contentPadding = contentPadding,
+                                    showLargeTitle = true,
                                     onQueryChange = library.search.onQueryChange,
                                     onTrackClick = library.search.onTrackClick,
                                     onOnlineModeChange = library.search.onOnlineModeChange,
@@ -415,31 +488,27 @@ internal fun AppDestinationContent(
                                     reduceTransparency = reduceTransparency,
                                     onOpenAlbum = { albumId -> onIntent(AppIntent.OpenAlbumDetails(albumId)) },
                                     onOpenArtist = { artistId -> onIntent(AppIntent.OpenArtistDetails(artistId)) },
+                                    onOpenAccount = { onIntent(AppIntent.OpenAccount) },
                                     onTrackContextBottomSheet = onTrackContextBottomSheet,
                                     onNavigateBack = { onIntent(AppIntent.NavigateBack) },
-                                    onHeroColorChanged = onAlbumHeroColorChanged,
+                                    onHeroColorChanged = guardedOnHeroColorChanged,
                                 )
                                 else -> Unit
                             }
                             AppDestination.Discover -> DiscoverDestinationContent {
                                 val discover = destinations.discover
                                 when (currentPage.page) {
-                                    AppStackPage.Root -> DiscoverContent(
+                                    AppStackPage.Root -> DiscoverSquareContent(
                                         modifier = Modifier.fillMaxSize(),
                                         contentPadding = contentPadding,
                                         listState = discoverListState,
-                                        rowStates = neteaseRowStates,
-                                        playbackQueue = visiblePlaybackQueue,
-                                        onPlayTracks = discover.onPlayTracks,
+                                        titleRes = R.string.destination_discover,
                                         onOpenPlaylist = discover.onOpenPlaylist,
-                                        onTrackPlayNext = { onTrackPlayNext(it.id) },
-                                        onTrackAddToQueue = { onTrackAddToQueue(it.id) },
-                                        onTrackFavoriteToggle = { track, favorite -> onTrackFavoriteToggle(track.id, favorite) },
-                                        onTrackContextBottomSheet = onTrackContextBottomSheet,
-                                        onOpenAccount = { onIntent(AppIntent.OpenAccount) },
-                                        onOpenSquare = { tab, category ->
-                                            NeteaseRepository.openDiscoverSquare(tab, category)
-                                            onIntent(AppIntent.OpenPageHere(AppStackPage.DiscoverSquare))
+                                        onOpenAlbum = { albumId, name, coverUrl ->
+                                            onIntent(AppIntent.OpenNeteaseAlbum(albumId, name, coverUrl))
+                                        },
+                                        onOpenArtist = { artistId, name, _ ->
+                                            onIntent(AppIntent.OpenNeteaseArtist(artistId, name))
                                         },
                                     )
                                     AppStackPage.DiscoverSquare -> DiscoverSquareContent(
@@ -461,9 +530,10 @@ internal fun AppDestinationContent(
                                         reduceTransparency = reduceTransparency,
                                         onOpenAlbum = { albumId -> onIntent(AppIntent.OpenAlbumDetails(albumId)) },
                                         onOpenArtist = { artistId -> onIntent(AppIntent.OpenArtistDetails(artistId)) },
+                                        onOpenAccount = { onIntent(AppIntent.OpenAccount) },
                                         onTrackContextBottomSheet = onTrackContextBottomSheet,
                                         onNavigateBack = { onIntent(AppIntent.NavigateBack) },
-                                        onHeroColorChanged = onAlbumHeroColorChanged,
+                                        onHeroColorChanged = guardedOnHeroColorChanged,
                                     )
                                     else -> Unit
                                 }
@@ -498,9 +568,10 @@ internal fun AppDestinationContent(
                                         reduceTransparency = reduceTransparency,
                                         onOpenAlbum = { albumId -> onIntent(AppIntent.OpenAlbumDetails(albumId)) },
                                         onOpenArtist = { artistId -> onIntent(AppIntent.OpenArtistDetails(artistId)) },
+                                        onOpenAccount = { onIntent(AppIntent.OpenAccount) },
                                         onTrackContextBottomSheet = onTrackContextBottomSheet,
                                         onNavigateBack = { onIntent(AppIntent.NavigateBack) },
-                                        onHeroColorChanged = onAlbumHeroColorChanged,
+                                        onHeroColorChanged = guardedOnHeroColorChanged,
                                     )
                                     else -> Unit
                                 }
@@ -532,6 +603,7 @@ internal fun AppDestinationContent(
                                     onOpenPlayRecords = { onIntent(AppIntent.OpenPageHere(AppStackPage.NeteasePlayRecords)) },
                                     onOpenCloudDisk = { onIntent(AppIntent.OpenPageHere(AppStackPage.NeteaseCloudDisk)) },
                                     onOpenDownloads = { onIntent(AppIntent.OpenPageHere(AppStackPage.MineDownloads)) },
+                                    onOpenInsight = { onIntent(AppIntent.OpenPageHere(AppStackPage.SettingsInsight)) },
                                     onOpenAccount = { onIntent(AppIntent.OpenAccount) },
                                 )
                                 AppStackPage.MineCreatedPlaylists -> MinePlaylistsContent(
@@ -568,6 +640,7 @@ internal fun AppDestinationContent(
                                 AppStackPage.MineDownloads -> MineDownloadsContent(
                                     modifier = Modifier.fillMaxSize(),
                                     contentPadding = contentPadding,
+                                    hazeState = hazeState,
                                     listState = mineDownloadsListState,
                                     playbackQueue = visiblePlaybackQueue,
                                     onPlayTracks = destinations.mine.onPlayTracks,
@@ -586,6 +659,7 @@ internal fun AppDestinationContent(
                                     onTrackAddToQueue = { onTrackAddToQueue(it.id) },
                                     onTrackFavoriteToggle = { track, favorite -> onTrackFavoriteToggle(track.id, favorite) },
                                     onTrackContextBottomSheet = onTrackContextBottomSheet,
+                                    onOpenAccount = { onIntent(AppIntent.OpenAccount) },
                                 )
                                 AppStackPage.NeteaseCloudDisk -> NeteaseCloudDiskContent(
                                     modifier = Modifier.fillMaxSize(),
@@ -598,6 +672,7 @@ internal fun AppDestinationContent(
                                     onTrackAddToQueue = { onTrackAddToQueue(it.id) },
                                     onTrackFavoriteToggle = { track, favorite -> onTrackFavoriteToggle(track.id, favorite) },
                                     onTrackContextBottomSheet = onTrackContextBottomSheet,
+                                    onOpenAccount = { onIntent(AppIntent.OpenAccount) },
                                 )
                                 AppStackPage.NeteasePlaylistDetails -> NeteasePlaylistDetailsContent(
                                     contentPadding = contentPadding,
@@ -606,9 +681,23 @@ internal fun AppDestinationContent(
                                     reduceTransparency = reduceTransparency,
                                     onOpenAlbum = { albumId -> onIntent(AppIntent.OpenAlbumDetails(albumId)) },
                                     onOpenArtist = { artistId -> onIntent(AppIntent.OpenArtistDetails(artistId)) },
+                                    onOpenAccount = { onIntent(AppIntent.OpenAccount) },
                                     onTrackContextBottomSheet = onTrackContextBottomSheet,
                                     onNavigateBack = { onIntent(AppIntent.NavigateBack) },
-                                    onHeroColorChanged = onAlbumHeroColorChanged,
+                                    onHeroColorChanged = guardedOnHeroColorChanged,
+                                )
+                                AppStackPage.SettingsInsight -> InsightContent(
+                                    state = insightUiState,
+                                    listState = insightListState,
+                                    contentPadding = contentPadding,
+                                    onLibraryPeriodSelected = destinations.insight.onLibraryPeriodSelected,
+                                    onListeningPeriodSelected = destinations.insight.onListeningPeriodSelected,
+                                    onArtistClick = { onIntent(AppIntent.OpenArtistDetails(it)) },
+                                    onTrackClick = destinations.insight.onTrackClick,
+                                    onReportYearSelected = destinations.insight.onReportYearSelected,
+                                    onFootprintClick = destinations.insight.onFootprintClick,
+                                    modifier = Modifier.fillMaxSize(),
+                                    headerTitle = stringResource(R.string.settings_data_analysis),
                                 )
                                 else -> Unit
                             }
@@ -629,7 +718,6 @@ internal fun AppDestinationContent(
                             AppDestination.Settings -> SettingsDestinationContent {
                                 SettingsDestinationPages(
                                     currentPage = currentPage,
-                                    stackPage = stackPage,
                                     contentPadding = contentPadding,
                                     hazeState = hazeState,
                                     themeMode = themeMode,
@@ -646,6 +734,7 @@ internal fun AppDestinationContent(
                                     rememberTabPage = rememberTabPage,
                                     mergeBottomBars = mergeBottomBars,
                                     iconStyle = iconStyle,
+                                    featuredCardStyle = featuredCardStyle,
                                     controlStyle = controlStyle,
                                     liquidGlassBlurDp = liquidGlassBlurDp,
                                     accentColor = accentColor,
@@ -661,7 +750,6 @@ internal fun AppDestinationContent(
                                     onTrackFavoriteToggle = onTrackFavoriteToggle,
                                     onTrackContextBottomSheet = onTrackContextBottomSheet,
                                     onTracksRemovedFromLibrary = onTracksRemovedFromLibrary,
-                                    onSettingsContentScrolled = currentOnSettingsContentScrolled.value,
                                     onEnterTerminalMode = onEnterTerminalMode,
                                 )
                             }
@@ -706,23 +794,58 @@ internal fun AppDestinationContent(
                                     onMinePlayTracks = destinations.mine.onPlayTracks,
                                     onOpenNeteasePlaylist = openNeteasePlaylist,
                                     onOpenNeteaseArtist = openNeteaseArtist,
-                                    onAlbumHeroColorChanged = onAlbumHeroColorChanged,
+                                    onAlbumHeroColorChanged = guardedOnHeroColorChanged,
                                     onIntent = onIntent,
                                     onTrackPlayNext = onTrackPlayNext,
                                     onTrackAddToQueue = onTrackAddToQueue,
                                     onTrackFavoriteToggle = onTrackFavoriteToggle,
                                     onTrackContextBottomSheet = onTrackContextBottomSheet,
                                     onTracksRemovedFromLibrary = onTracksRemovedFromLibrary,
+                                    insight = destinations.insight,
+                                    insightListState = insightListState,
                                 )
                             }
                         }
                     }
                 }
+                }
+                }
+                val holder = pageStateHolder
+                val owners = pageEntryOwners
+                val entryDestination = currentPage.destination
+                val entryPage = currentPage.page
+                StackPageLayout(
+                    title = stringResource(entryPage.titleRes(entryDestination)),
+                    hazeState = hazeState,
+                    contentBottomPadding = navigationBottomPadding,
+                    isContentScrolled = false,
+                    onBackClick = if (entryPage != AppStackPage.Root) {
+                        { onIntent(AppIntent.NavigateBack) }
+                    } else {
+                        null
+                    },
+                    showHeader = false,
+                    reserveHeaderSpace = !(entryPage == AppStackPage.Root && entryDestination in setOf(
+                        AppDestination.Library,
+                        AppDestination.Home,
+                        AppDestination.Discover,
+                        AppDestination.Mine,
+                        AppDestination.Search,
+                    )),
+                ) { entryModifier, entryPadding ->
+                    if (holder != null) {
+                        holder.SaveableStateProvider(entryKey) {
+                            OptionalPageEntryScope(owners, entryKey) { PageBody(entryModifier, entryPadding) }
+                        }
+                    } else {
+                        OptionalPageEntryScope(owners, entryKey) { PageBody(entryModifier, entryPadding) }
+                    }
+                }
             }
         }
         }
+        }
     }
-}
 
 @Composable
 internal fun HomeDestinationContent(content: @Composable () -> Unit) = content()
@@ -741,3 +864,15 @@ internal fun SettingsDestinationContent(content: @Composable () -> Unit) = conte
 
 internal fun isForwardTransition(target: PageKey, initial: PageKey): Boolean =
     target.index > initial.index
+
+/**
+ * 记住最后一次非空的选中 id：返回时选中值会被提前清空，若详情页数据也跟着变空，
+ * 退场中的 Hero 会立刻消失、共享元素配对断开，缩回动画就退化成淡出。
+ * 详情数据改用这个稳定 id 推导，页面销毁后自然不再使用。
+ */
+@Composable
+private fun rememberLastNonNullValue(value: String?): String? {
+    var last by remember { androidx.compose.runtime.mutableStateOf(value) }
+    if (value != null && value != last) last = value
+    return last
+}

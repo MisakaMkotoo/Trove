@@ -530,6 +530,7 @@ internal fun MiniPlayer(
                     label = "mini-player-metadata-transition",
                 ) { activeItem ->
                     Column {
+                        // 跑马灯只滚一轮即停，标题/艺人展示完整后保持静止，避免整页持续逐帧重绘。
                         TuneMarqueeText(
                             activeItem.title,
                             colors.textMain,

@@ -58,7 +58,7 @@
     <string name="insight_genre_description">Gráfico de tiempo de escucha por género</string>
     <string name="insight_outcomes_description">Gráfico de resultados de reproducción</string>
     <string name="track_info_quality_unknown">Desconocido</string>
-    <string name="placeholder_settings">Personaliza el aspecto de Tune.</string>
+    <string name="placeholder_settings">Personaliza el aspecto de Trove.</string>
     <string name="appearance_title">Apariencia</string>
     <string name="appearance_theme_title">Tema</string>
     <string name="appearance_reduce_transparency">Reducir transparencia</string>
@@ -117,7 +117,7 @@
     <string name="playlist_edit_title">Editar lista de reproducción</string>
     <string name="playlist_delete">Eliminar lista de reproducción</string>
     <string name="playlist_delete_confirm_title">¿Eliminar lista de reproducción?</string>
-    <string name="playlist_delete_confirm_description">Esta lista se eliminará de tu escritorio en la próxima sincronización.</string>
+    <string name="playlist_delete_confirm_description">¿Eliminar esta lista local? No se eliminarán los archivos de audio de tu dispositivo.</string>
     <string name="playlist_name">Nombre de la lista</string>
     <string name="playlist_choose_artwork">Elegir portada de la lista</string>
     <string name="playlist_clear_artwork">Quitar portada de la lista</string>
@@ -140,7 +140,7 @@
     </plurals>
     <string name="library_recently_added">Añadido recientemente</string>
     <string name="library_empty_title">Aún no hay música</string>
-    <string name="library_empty_description">Analiza la música de este dispositivo en Ajustes → Sincronización de música.</string>
+    <string name="library_empty_description">Escanea la música de este dispositivo en Ajustes → Biblioteca y escaneo local.</string>
     <string name="cancel">Cancelar</string>
     <string name="settings_playback">Reproducción</string>
     <string name="playback_settings_title">Reproducción</string>
@@ -264,12 +264,12 @@
     <string name="track_info_file_size">Tamaño del archivo</string>
     <string name="tracks_count">%1$d pistas</string>
     <string name="tracks_empty_title">Sin pistas en la biblioteca</string>
-    <string name="tracks_empty_description">Las pistas sincronizadas aparecerán aquí una vez completada la sincronización.</string>
+    <string name="tracks_empty_description">Escanea música local en Ajustes → Biblioteca y escaneo local, o conecta una biblioteca del ordenador para ver pistas aquí.</string>
     <string name="tracks_no_match_title">No hay pistas que coincidan</string>
     <string name="artist_row_more_options">Opciones de artista</string>
     <string name="artist_row_open">Abrir artista</string>
     <string name="artists_empty_title">Sin artistas en la biblioteca</string>
-    <string name="artists_empty_description">Los artistas sincronizados aparecerán aquí una vez completada la sincronización.</string>
+    <string name="artists_empty_description">Escanea música local en Ajustes → Biblioteca y escaneo local, o conecta una biblioteca del ordenador para ver artistas aquí.</string>
     <string name="artists_no_match_title">No hay artistas que coincidan</string>
     <string name="album_row_more_options">Opciones de álbum</string>
     <string name="album_display_options">Opciones de vista de álbumes</string>
@@ -279,11 +279,11 @@
     <string name="album_row_open">Abrir álbum</string>
     <string name="album_unknown_artist">Artista desconocido</string>
     <string name="albums_empty_title">Sin álbumes en la biblioteca</string>
-    <string name="albums_empty_description">Los álbumes sincronizados aparecerán aquí una vez completada la sincronización.</string>
+    <string name="albums_empty_description">Escanea música local en Ajustes → Biblioteca y escaneo local, o conecta una biblioteca del ordenador para ver álbumes aquí.</string>
     <string name="albums_no_match_title">No hay álbumes que coincidan</string>
     <string name="album_details_title">Álbum</string>
     <string name="album_details_empty_title">Álbum no disponible</string>
-    <string name="album_details_empty_description">Este álbum ya no está en la biblioteca sincronizada.</string>
+    <string name="album_details_empty_description">Este álbum ya no está en tu biblioteca.</string>
     <string name="album_details_metadata">%1$s · %2$s</string>
     <string name="album_details_metadata_with_year">%1$d · %2$s · %3$s</string>
     <plurals name="album_details_track_count">
@@ -292,7 +292,7 @@
     </plurals>
     <string name="artist_details_title">Artista</string>
     <string name="artist_details_empty_title">Artista no disponible</string>
-    <string name="artist_details_empty_description">Este artista ya no está en la biblioteca sincronizada.</string>
+    <string name="artist_details_empty_description">Este artista ya no está en tu biblioteca.</string>
     <string name="artist_details_summary">%1$s · %2$s</string>
     <plurals name="artist_details_album_count">
         <item quantity="one">%d álbum</item>
@@ -307,7 +307,7 @@
     <string name="genre_row_open">Abrir género</string>
     <string name="genre_details_title">Género</string>
     <string name="genre_details_empty_title">Género no disponible</string>
-    <string name="genre_details_empty_description">Este género ya no está en la biblioteca sincronizada.</string>
+    <string name="genre_details_empty_description">Este género ya no está en tu biblioteca.</string>
     <string name="genre_details_summary">%1$s · %2$s</string>
     <plurals name="genre_details_album_count">
         <item quantity="one">%d álbum</item>
@@ -318,13 +318,13 @@
         <item quantity="other">%d pistas</item>
     </plurals>
     <string name="genres_empty_title">Sin géneros en la biblioteca</string>
-    <string name="genres_empty_description">Los géneros sincronizados aparecerán aquí una vez completada la sincronización.</string>
+    <string name="genres_empty_description">Escanea música local en Ajustes → Biblioteca y escaneo local, o conecta una biblioteca del ordenador para ver géneros aquí.</string>
     <string name="genres_no_match_title">No hay géneros que coincidan</string>
     <string name="composer_row_more_options">Opciones de compositor</string>
     <string name="composer_row_open">Abrir compositor</string>
     <string name="composer_details_title">Compositor</string>
     <string name="composer_details_empty_title">Compositor no disponible</string>
-    <string name="composer_details_empty_description">Este compositor ya no está en la biblioteca sincronizada.</string>
+    <string name="composer_details_empty_description">Este compositor ya no está en tu biblioteca.</string>
     <string name="composer_details_summary">%1$s · %2$s</string>
     <plurals name="composer_details_album_count">
         <item quantity="one">%d álbum</item>
@@ -335,7 +335,7 @@
         <item quantity="other">%d pistas</item>
     </plurals>
     <string name="composers_empty_title">Sin compositores en la biblioteca</string>
-    <string name="composers_empty_description">Los compositores sincronizados aparecerán aquí una vez completada la sincronización.</string>
+    <string name="composers_empty_description">Escanea música local en Ajustes → Biblioteca y escaneo local, o conecta una biblioteca del ordenador para ver compositores aquí.</string>
     <string name="composers_no_match_title">No hay compositores que coincidan</string>
     <string name="lyrics_title">Letras</string>
     <string name="lyrics_data_sources">Fuentes de datos</string>

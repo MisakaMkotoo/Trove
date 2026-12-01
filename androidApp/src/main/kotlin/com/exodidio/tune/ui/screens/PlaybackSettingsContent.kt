@@ -100,7 +100,7 @@ internal fun PlaybackSettingsContent(
                         onClick = onSongTransitionSelected,
                     ),
                     ActionListItem(
-                        labelRes = R.string.playback_lyrics_title,
+                        labelRes = R.string.lyrics_service_title,
                         onClick = onPlaybackLyricsSelected,
                     ),
                     ActionListItem(

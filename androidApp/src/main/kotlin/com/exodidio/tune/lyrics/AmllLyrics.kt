@@ -77,7 +77,7 @@ internal class AmlldbLyricsProvider : LyricsProvider() {
     private suspend fun httpGet(url: String, accept: String): String? = runCatching {
         val request = Request.Builder()
             .url(url)
-            .header("User-Agent", "Tune-Android/${BuildConfig.VERSION_NAME}")
+            .header("User-Agent", "Trove-Android/${BuildConfig.VERSION_NAME}")
             .header("Accept", accept)
             .get()
             .build()

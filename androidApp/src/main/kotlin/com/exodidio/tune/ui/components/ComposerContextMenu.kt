@@ -33,9 +33,12 @@ internal fun ComposerContextMenu(
         expanded = expanded,
         onDismissRequest = dismissAll,
         modifier = modifier,
-        width = 272.dp,
+        width = 220.dp,
         offset = DpOffset(x = (-8).dp, y = 8.dp),
         hazeState = hazeState,
+        morphFromAnchor = true,
+        morphAnchorCenter = true,
+        morphBall = false,
         anchor = anchor,
     ) {
         ContextActionMenu(buildList {

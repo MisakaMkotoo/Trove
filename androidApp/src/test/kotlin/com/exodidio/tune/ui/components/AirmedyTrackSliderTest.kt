@@ -65,4 +65,29 @@ class TuneTrackSliderTest {
         assertEquals(0.04f, dimTrack.alpha, 1e-2f)
         assertEquals(0.24f, brightTrack.alpha, 1e-2f)
     }
+
+    @Test
+    fun preDragClassificationProtectsDiagonalFastScrubAndYieldsToClearVerticalDrag() {
+        val slop = 24f
+        assertEquals(
+            TrackSliderPreDragAction.LatchHorizontal,
+            classifyTrackSliderPreDrag(totalDx = 12f, totalDy = 18f, touchSlop = slop),
+        )
+        assertEquals(
+            TrackSliderPreDragAction.HoldAndWait,
+            classifyTrackSliderPreDrag(totalDx = 4f, totalDy = 10f, touchSlop = slop),
+        )
+        assertEquals(
+            TrackSliderPreDragAction.YieldToVertical,
+            classifyTrackSliderPreDrag(totalDx = 8f, totalDy = 42f, touchSlop = slop),
+        )
+    }
+
+    @Test
+    fun detentHapticThrottlesDenseFastTicksWhileAllowingFirstAndSpacedTicks() {
+        assertEquals(true, shouldEmitKnobDetentHaptic(notch = 5, lastNotch = 4, uptimeMs = 100L, lastHapticUptimeMs = 0L))
+        assertEquals(false, shouldEmitKnobDetentHaptic(notch = 6, lastNotch = 5, uptimeMs = 110L, lastHapticUptimeMs = 100L))
+        assertEquals(true, shouldEmitKnobDetentHaptic(notch = 7, lastNotch = 6, uptimeMs = 120L, lastHapticUptimeMs = 100L))
+        assertEquals(false, shouldEmitKnobDetentHaptic(notch = 7, lastNotch = 7, uptimeMs = 200L, lastHapticUptimeMs = 100L))
+    }
 }

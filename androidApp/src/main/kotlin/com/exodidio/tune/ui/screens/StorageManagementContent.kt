@@ -82,7 +82,7 @@ internal fun StorageManagementContent(
     var confirmClearAll by remember { mutableStateOf(false) }
     var confirmRestoreBackup by remember { mutableStateOf(false) }
     var streamLimit by remember { mutableIntStateOf(800) }
-    var prefetchLimit by remember { mutableIntStateOf(1024) }
+    var prefetchLimit by remember { mutableIntStateOf(RemoteAudioCache.UNLIMITED_SIZE_MB) }
     var imageLimit by remember { mutableIntStateOf(800) }
     val wifiCacheIds by NeteaseRepository.wifiAutoCacheIds.collectAsStateWithLifecycle()
     val wifiCacheStatus by NeteaseWifiAutoCacheManager.status.collectAsStateWithLifecycle()
@@ -220,7 +220,7 @@ internal fun StorageManagementContent(
                 title = stringResource(R.string.storage_prefetch_title),
                 usageBytes = data?.prefetch,
                 limitMb = prefetchLimit,
-                presets = listOf(500, 1024, 2048, 4096),
+                presets = listOf(RemoteAudioCache.UNLIMITED_SIZE_MB, 1024, 2048, 4096, 8192),
                 hazeState = hazeState,
                 clearing = clearing,
                 onLimitSelected = { preset ->
@@ -474,7 +474,11 @@ private fun CacheCategoryRow(
                 options = presets.map { preset ->
                     SelectionOption(
                         value = preset,
-                        label = formatStorageSize(preset.toLong() * 1024L * 1024L),
+                        label = if (preset <= 0) {
+                            stringResource(R.string.storage_limit_unlimited)
+                        } else {
+                            formatStorageSize(preset.toLong() * 1024L * 1024L)
+                        },
                     )
                 },
                 selectedValue = limitMb,

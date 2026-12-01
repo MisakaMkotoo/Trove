@@ -103,6 +103,25 @@ class TrackInfoContentTest {
     }
 
     @Test
+    fun sourceIdentifiesLocalNeteaseAndComputerTracks() {
+        val local = LibraryTrack(id = "local-1", title = "Local", artists = "A", audioPath = "/sdcard/Music/a.mp3")
+        val ncm = LibraryTrack(id = "ncm:ncm-1", title = "NCM", artists = "A", audioPath = "/data/user/0/app/files/imported-ncm/a.flac")
+        val neteaseStream = LibraryTrack(id = "netease:1001", title = "Cloud", artists = "A", audioPath = "netease://1001")
+        val neteaseDownload = LibraryTrack(id = "netease:1002", title = "Downloaded", artists = "A", audioPath = "/data/user/0/app/files/netease-audio/1002.flac")
+        val pc = LibraryTrack(id = "remote:42", title = "PC", artists = "A", audioPath = "http://192.168.1.2:27185/remote/media?p=abc&s=sig")
+
+        assertEquals(TrackSource.Local, trackSource(local))
+        assertEquals(TrackSource.Local, trackSource(ncm))
+        assertEquals(TrackSource.NetEase, trackSource(neteaseStream))
+        assertEquals(TrackSource.NetEase, trackSource(neteaseDownload))
+        assertEquals(TrackSource.Computer, trackSource(pc))
+
+        assertTrue(trackInfoValues(local).contains(TrackInfoValue(R.string.track_info_source, valueRes = R.string.track_info_source_local)))
+        assertTrue(trackInfoValues(neteaseStream).contains(TrackInfoValue(R.string.track_info_source, valueRes = R.string.track_info_source_netease)))
+        assertTrue(trackInfoValues(pc).contains(TrackInfoValue(R.string.track_info_source, valueRes = R.string.track_info_source_pc)))
+    }
+
+    @Test
     fun contentHeightUsesTheRemainingDialogSpaceAndTopInset() {
         assertEquals(768.dp, trackInfoMaxContentHeight(800.dp, 24.dp))
         assertEquals(0.dp, trackInfoMaxContentHeight(20.dp, 24.dp))

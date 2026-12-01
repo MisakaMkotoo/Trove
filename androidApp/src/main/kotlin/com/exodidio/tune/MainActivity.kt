@@ -33,7 +33,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.os.Handler
@@ -60,6 +63,7 @@ import com.exodidio.tune.player.AndroidPlaybackSession
 import com.exodidio.tune.player.PlaybackService
 import com.exodidio.tune.player.PlaybackRequest
 import com.exodidio.tune.player.PlaybackState
+import com.exodidio.tune.player.withoutPosition
 import com.exodidio.tune.lyrics.AndroidLyricsService
 import com.exodidio.tune.lyrics.LyricsPreferences
 import kotlin.math.roundToInt
@@ -251,8 +255,20 @@ class MainActivity : ComponentActivity() {
             val composersUiState by if (activePage == AppStackPage.LibraryComposers) composersViewModel.uiState.collectAsStateWithLifecycle() else remember { mutableStateOf(composersViewModel.uiState.value) }
             val playlistsUiState by if (activePage == AppStackPage.LibraryPlaylists) playlistsViewModel.uiState.collectAsStateWithLifecycle() else remember { mutableStateOf(playlistsViewModel.uiState.value) }
             val searchUiState by searchViewModel.uiState.collectAsStateWithLifecycle()
-            val albumDetailsUiState by if (activePage == AppStackPage.AlbumDetails) albumDetailsViewModel.uiState.collectAsStateWithLifecycle() else remember { mutableStateOf(albumDetailsViewModel.uiState.value) }
-            val playlistDetailsUiState by if (activePage == AppStackPage.PlaylistDetails) playlistDetailsViewModel.uiState.collectAsStateWithLifecycle() else remember { mutableStateOf(playlistDetailsViewModel.uiState.value) }
+            val albumDetailsUiState by if (
+                activePage == AppStackPage.AlbumDetails || activePage == AppStackPage.LibraryAlbums
+            ) {
+                albumDetailsViewModel.uiState.collectAsStateWithLifecycle()
+            } else {
+                remember { mutableStateOf(albumDetailsViewModel.uiState.value) }
+            }
+            val playlistDetailsUiState by if (
+                activePage == AppStackPage.PlaylistDetails || activePage == AppStackPage.LibraryPlaylists
+            ) {
+                playlistDetailsViewModel.uiState.collectAsStateWithLifecycle()
+            } else {
+                remember { mutableStateOf(playlistDetailsViewModel.uiState.value) }
+            }
             val artistDetailsUiState by if (activePage == AppStackPage.ArtistDetails) artistDetailsViewModel.uiState.collectAsStateWithLifecycle() else remember { mutableStateOf(artistDetailsViewModel.uiState.value) }
             val genreDetailsUiState by if (activePage == AppStackPage.GenreDetails) genreDetailsViewModel.uiState.collectAsStateWithLifecycle() else remember { mutableStateOf(genreDetailsViewModel.uiState.value) }
             val composerDetailsUiState by if (activePage == AppStackPage.ComposerDetails) composerDetailsViewModel.uiState.collectAsStateWithLifecycle() else remember { mutableStateOf(composerDetailsViewModel.uiState.value) }
@@ -268,7 +284,6 @@ class MainActivity : ComponentActivity() {
             // library automatically without requiring the user to tap "Scan".
             val scanner = remember { LocalLibraryScanner(applicationContext, AndroidSyncRuntime.syncStore) }
             val scanFolders = remember { ScanFolderPreferences(applicationContext) }
-            val folder by scanFolders.folder.collectAsStateWithLifecycle(initialValue = null)
             var autoScanPending by remember { mutableStateOf(false) }
 
             val autoScanPermissionLauncher =
@@ -279,11 +294,11 @@ class MainActivity : ComponentActivity() {
                         scanner.refreshPermission(granted, rationale)
                         if (granted && autoScanPending) {
                             autoScanPending = false
-                            val singleFolder = folder ?: ""
+                            val whitelist = scanFolders.folders.first()
                             // 曲库在后台读盘，直接判空会把“还没读完”当成“空库”，每次冷启动都全量重扫。
                             runCatching { AndroidSyncRuntime.syncStore.awaitLoaded() }
-                            if (singleFolder.isNotBlank() && AndroidSyncRuntime.syncStore.tracks.value.isEmpty()) {
-                                scanner.scan(setOf(singleFolder))
+                            if (whitelist.isNotEmpty() && AndroidSyncRuntime.syncStore.tracks.value.isEmpty()) {
+                                scanner.scan(whitelist)
                             }
                         }
                     }
@@ -293,11 +308,11 @@ class MainActivity : ComponentActivity() {
                 val activity = this@MainActivity
                 if (activity.checkSelfPermission(audioPermission()) == PackageManager.PERMISSION_GRANTED) {
                     preferenceScope.launch {
-                        val singleFolder = folder ?: ""
+                        val whitelist = scanFolders.folders.first()
                         runCatching { AndroidSyncRuntime.syncStore.awaitLoaded() }
-                        if (singleFolder.isNotBlank() && AndroidSyncRuntime.syncStore.tracks.value.isEmpty()) {
+                        if (whitelist.isNotEmpty() && AndroidSyncRuntime.syncStore.tracks.value.isEmpty()) {
                             scanner.refreshPermission(true, false)
-                            scanner.scan(setOf(singleFolder))
+                            scanner.scan(whitelist)
                         }
                     }
                 } else {
@@ -352,7 +367,14 @@ class MainActivity : ComponentActivity() {
             }
             // Normalization is always available: cached BS.1770 analysis + real-time adaptive LUFS follower.
             val normalizationAvailable by AndroidSyncRuntime.syncStore.analysisAvailable.collectAsStateWithLifecycle(initialValue = true)
-            val playbackState by playbackController.state.collectAsStateWithLifecycle()
+            // 位置清零的结构状态：5Hz position tick 不再触发整页重组（位置由叶子自行订阅）。
+            val playbackState by remember(playbackController) {
+                playbackController.state
+                    .map { it.withoutPosition() }
+                    .distinctUntilChanged()
+            }.collectAsStateWithLifecycle(
+                initialValue = playbackController.state.value.withoutPosition(),
+            )
             val playbackQueue by playbackController.queue.collectAsStateWithLifecycle()
             val moodRadioActive by playbackController.moodRadioActive.collectAsStateWithLifecycle()
             val artworkCrossfade by playbackController.artworkCrossfade.collectAsStateWithLifecycle()
@@ -478,13 +500,14 @@ class MainActivity : ComponentActivity() {
                 updateSystemBarAppearance(darkTheme || isTerminalMode, isFullScreenPlayerVisible)
             }
             // Keep screen awake when the keep-screen-on setting is enabled (#11).
-            SideEffect {
-                val window = window
-                if (uiState.keepScreenOn) {
-                    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                } else {
-                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                }
+            // 只在值真正变化时改窗口标志，并延后到下一帧执行：避免切换动画帧内触发整窗 relayout。
+            LaunchedEffect(uiState.keepScreenOn) {
+                kotlinx.coroutines.android.awaitFrame()
+                val desired = uiState.keepScreenOn
+                val flag = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                val currentlySet = (window.attributes.flags and flag) != 0
+                if (desired && !currentlySet) window.addFlags(flag)
+                if (!desired && currentlySet) window.clearFlags(flag)
             }
             val destinations = AppDestinationModels(
                 home = HomeDestinationModel(
@@ -635,6 +658,8 @@ class MainActivity : ComponentActivity() {
                                 coverUrl = info?.coverUrl.orEmpty(),
                                 coverPath = info?.artworkPath,
                                 trackCount = info?.trackCount ?: 0,
+                                // 与首页入口一致：先把封面落到磁盘，详情页首帧就有图可取色，避免白闪。
+                                cacheToDisk = true,
                             )
                             com.exodidio.tune.netease.NeteaseRepository.select(playlistId.toString())
                             viewModel.dispatch(AppIntent.OpenPageHere(AppStackPage.NeteasePlaylistDetails))
@@ -703,7 +728,7 @@ class MainActivity : ComponentActivity() {
                         preferenceScope.launch { playbackPreferences.setFunFeatures(updated) }
                     },
                     onExportBackup = {
-                        exportBackupLauncher.launch("tune-backup-${java.time.LocalDate.now()}.zip")
+                        exportBackupLauncher.launch("trove-backup-${java.time.LocalDate.now()}.zip")
                     },
                     onRestoreBackup = {
                         importBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
@@ -805,6 +830,9 @@ class MainActivity : ComponentActivity() {
                 onPlayPause = playbackController::togglePlayPause,
                 onNext = playbackController::next,
                 onSeek = playbackController::seekTo,
+                onPlayTracks = { ids, index ->
+                    if (index in ids.indices) playbackController.play(PlaybackRequest(ids, index))
+                },
                 onQueueTrackSelected = playbackController::selectQueueTrack,
                 onQueueReordered = playbackController::reorderQueue,
                 onQueueTrackRemoved = playbackController::removeFromQueue,
@@ -1098,6 +1126,12 @@ class MainActivity : ComponentActivity() {
             android.widget.Toast.makeText(this@MainActivity, message, android.widget.Toast.LENGTH_LONG).show()
         }
     }
+    override fun onStart() {
+        super.onStart()
+        com.exodidio.tune.netease.NeteaseRepository.onAppForeground()
+        AndroidPlaybackRuntime.controller().syncPositionOnForeground()
+    }
+
     override fun onResume() {
         super.onResume()
         requestHighRefreshRate()

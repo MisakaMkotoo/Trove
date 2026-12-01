@@ -3,9 +3,11 @@ package com.exodidio.tune.ui.screens
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.booleanOrNull
@@ -30,10 +32,14 @@ internal data class PlaylistDetailsUiState(
     val artworkPaths: List<String> = emptyList(),
     val customArtworkPath: String? = null,
     val smartSpec: SmartPlaylistSpec? = null,
+    val totalDurationSeconds: Long? = null,
     internal val playlists: List<LibraryPlaylist> = emptyList(),
     internal val allTracks: List<LibraryTrack> = emptyList(),
     internal val artworkPathByKey: Map<String, String> = emptyMap(),
     internal val playCountsByTrackId: Map<String, Int> = emptyMap(),
+    internal val tracksById: Map<String, LibraryTrack> = emptyMap(),
+    internal val favoriteTrackIds: List<String>? = null,
+    internal val durationSecondsByTrackId: Map<String, Long> = emptyMap(),
 )
 
 internal class PlaylistDetailsViewModel(
@@ -73,16 +79,29 @@ internal class PlaylistDetailsViewModel(
         val listeningStats = values[5] as List<DailyTrackListeningStat>
         val trackIds = tracks.mapTo(HashSet(tracks.size)) { it.id }
         val onlineFavIds = onlineFavorites.mapTo(HashSet(onlineFavorites.size)) { it.id }
+        val allTracks = tracks +
+            onlineFavorites.filterNot { it.id in trackIds } +
+            playbackOnlyTracks.filterNot { it.id in trackIds || it.id in onlineFavIds }
+        val tracksById = HashMap<String, LibraryTrack>(allTracks.size)
+        val favoriteTrackIds = ArrayList<String>()
+        val durationSecondsByTrackId = HashMap<String, Long>(allTracks.size)
+        for (track in allTracks) {
+            tracksById[track.id] = track
+            val metadata = track.metadataObject()
+            if (isFavoriteOf(metadata)) favoriteTrackIds.add(track.id)
+            durationSecondsByTrackId[track.id] = durationSecondsOf(metadata) ?: 0L
+        }
         PlaylistDetailsUiState(
             playlists = playlists,
             // 收藏歌单与本地歌单均可引用在线曲目。
-            allTracks = tracks +
-                onlineFavorites.filterNot { it.id in trackIds } +
-                playbackOnlyTracks.filterNot { it.id in trackIds || it.id in onlineFavIds },
+            allTracks = allTracks,
             artworkPathByKey = artworkPaths,
             playCountsByTrackId = SmartPlaylistEngine.aggregatePlayCounts(listeningStats),
+            tracksById = tracksById,
+            favoriteTrackIds = favoriteTrackIds,
+            durationSecondsByTrackId = durationSecondsByTrackId,
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PlaylistDetailsUiState())
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PlaylistDetailsUiState())
 
     fun play(playlistId: String, shuffle: Boolean) {
         val tracks = playlistDetailsUiStateFor(uiState.value, playlistId).tracks
@@ -183,7 +202,7 @@ internal fun playlistDetailsUiStateFor(
     val basePlaylist = playlistsWithFavorites(state.playlists).firstOrNull { it.id == playlistId }
         ?: return PlaylistDetailsUiState()
     val smartSpec = SmartPlaylistEngine.parseSpec(basePlaylist.metadataJson)
-    val tracksById = state.allTracks.associateBy { it.id }
+    val tracksById = state.tracksById.ifEmpty { state.allTracks.associateBy { it.id } }
     val tracks: List<LibraryTrack>
     val playlist: LibraryPlaylist
     when {
@@ -192,7 +211,9 @@ internal fun playlistDetailsUiStateFor(
             playlist = basePlaylist.copy(trackIds = tracks.map { it.id })
         }
         basePlaylist.id == FavoritesPlaylistId -> {
-            playlist = basePlaylist.copy(trackIds = state.allTracks.filter(LibraryTrack::isFavorite).map(LibraryTrack::id))
+            val favIds = state.favoriteTrackIds
+                ?: state.allTracks.filter(LibraryTrack::isFavorite).map(LibraryTrack::id)
+            playlist = basePlaylist.copy(trackIds = favIds)
             tracks = playlist.trackIds.mapNotNull(tracksById::get)
         }
         else -> {
@@ -200,12 +221,18 @@ internal fun playlistDetailsUiStateFor(
             tracks = playlist.trackIds.mapNotNull(tracksById::get)
         }
     }
+    val totalDurationSeconds = if (state.durationSecondsByTrackId.isNotEmpty()) {
+        tracks.sumOf { state.durationSecondsByTrackId[it.id] ?: 0L }
+    } else {
+        playlistTotalDurationSeconds(tracks)
+    }
     return PlaylistDetailsUiState(
         playlist = playlist,
         tracks = tracks,
         artworkPaths = playlistArtworkPaths(playlist, state.allTracks, state.artworkPathByKey),
         customArtworkPath = playlistManualArtworkPath(playlist, state.artworkPathByKey),
         smartSpec = smartSpec,
+        totalDurationSeconds = totalDurationSeconds,
     )
 }
 

@@ -1,5 +1,6 @@
 package com.exodidio.tune.ui.components
 
+import android.content.Context
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,12 +21,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -33,16 +37,24 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import com.exodidio.tune.R
+import com.exodidio.tune.netease.NeteaseMediaHelper
+import com.exodidio.tune.netease.NeteaseStreamProxy
 import com.exodidio.tune.sync.LibraryTrack
+import com.exodidio.tune.sync.RemoteAudioCache
 import com.exodidio.tune.sync.metadataObject
 import com.exodidio.tune.ui.theme.TuneColors
 import com.exodidio.tune.ui.theme.LocalTuneColors
 
 internal enum class TrackAudioQuality { Lossy, Lossless, HiRes, Dsd, Unknown }
+
+internal enum class TrackSource { NetEase, Local, Computer }
 
 internal data class TrackQualityBadgeStyle(
     val foreground: Color,
@@ -81,9 +93,69 @@ internal fun trackQualityBadgeStyle(
     TrackAudioQuality.Unknown -> null
 }
 
-internal data class TrackInfoValue(val labelRes: Int, val value: String)
+internal data class TrackInfoValue(
+    val labelRes: Int,
+    val value: String = "",
+    val valueRes: Int? = null,
+)
 
 internal val trackInfoArtworkSize = 307.2.dp
+
+internal fun trackSource(track: LibraryTrack): TrackSource {
+    val audio = track.audioPath.orEmpty()
+    return when {
+        track.id.startsWith("remote:") ||
+            audio.startsWith("http://", ignoreCase = true) ||
+            audio.startsWith("https://", ignoreCase = true) -> TrackSource.Computer
+        track.id.startsWith("netease:") ||
+            audio.startsWith("netease://", ignoreCase = true) -> TrackSource.NetEase
+        else -> TrackSource.Local
+    }
+}
+
+internal fun trackSourceLabelRes(source: TrackSource): Int = when (source) {
+    TrackSource.NetEase -> R.string.track_info_source_netease
+    TrackSource.Local -> R.string.track_info_source_local
+    TrackSource.Computer -> R.string.track_info_source_pc
+}
+
+/** 在 IO 线程解析歌曲的本地缓存路径；非缓存曲目或尚未缓存时返回 null。 */
+internal suspend fun resolveTrackCacheLocation(
+    context: Context,
+    track: LibraryTrack,
+): String? = withContext(Dispatchers.IO) {
+    val app = context.applicationContext
+    when (trackSource(track)) {
+        TrackSource.Computer -> {
+            val url = track.audioPath?.takeIf {
+                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+            } ?: return@withContext null
+            RemoteAudioCache.peekCached(app, url)?.absolutePath
+        }
+        TrackSource.NetEase -> {
+            val path = track.audioPath
+            if (NeteaseMediaHelper.isDownloadedAudioPathSyntaxValid(path) &&
+                NeteaseMediaHelper.isAudioPathAvailable(app, path)
+            ) {
+                return@withContext if (path!!.startsWith("content://", ignoreCase = true)) {
+                    path
+                } else {
+                    File(path).absolutePath
+                }
+            }
+            val songId = path
+                ?.takeIf { it.startsWith("netease://", ignoreCase = true) }
+                ?.removePrefix("netease://")
+                ?.toLongOrNull()
+                ?: track.id.removePrefix("netease:").toLongOrNull()
+                ?: return@withContext null
+            NeteaseStreamProxy.initialize(app)
+            runCatching { NeteaseStreamProxy.awaitReady() }
+            NeteaseStreamProxy.cachedLocation(songId)
+        }
+        TrackSource.Local -> null
+    }
+}
 
 internal fun trackAudioQuality(track: LibraryTrack): TrackAudioQuality {
     val metadata = track.metadataObject()
@@ -117,8 +189,12 @@ internal fun trackInfoValues(track: LibraryTrack): List<TrackInfoValue> {
     val sampleRate = number("sample_rate")
     val bitDepth = number("bit_depth")
     val fileSize = number("file_size")
+    val sourceValue = TrackInfoValue(
+        labelRes = R.string.track_info_source,
+        valueRes = trackSourceLabelRes(trackSource(track)),
+    )
 
-    return listOf(
+    val metadataRows = listOf(
         TrackInfoValue(R.string.track_info_artist, text("raw_artist_names").split("/").map { it.trim() }.joinToString(", ").ifBlank { track.artists }),
         TrackInfoValue(R.string.track_info_genre, text("raw_genre_names")),
         TrackInfoValue(R.string.track_info_year, numericText("year")),
@@ -138,6 +214,8 @@ internal fun trackInfoValues(track: LibraryTrack): List<TrackInfoValue> {
         TrackInfoValue(R.string.track_info_bpm, numericText("bpm")),
         TrackInfoValue(R.string.track_info_file_size, fileSize?.takeIf { it > 0 }?.let(::formatFileSize).orEmpty()),
     ).filter { it.value.isNotBlank() }
+
+    return listOf(sourceValue) + metadataRows
 }
 
 private fun JsonObject?.string(name: String): String = (this?.get(name) as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
@@ -176,7 +254,24 @@ private fun formatSampleRate(hertz: Long): String = if (hertz % 1000 == 0L) {
 @Composable
 internal fun TrackInfoContent(track: LibraryTrack, modifier: Modifier = Modifier) {
     val colors = LocalTuneColors.current
-    val details = remember(track) { trackInfoValues(track) }
+    val context = LocalContext.current
+    val baseDetails = remember(track) { trackInfoValues(track) }
+    val cacheLocation by produceState<String?>(initialValue = null, key1 = track.id, key2 = track.audioPath) {
+        value = resolveTrackCacheLocation(context.applicationContext, track)
+    }
+    val details = remember(baseDetails, cacheLocation) {
+        if (cacheLocation.isNullOrBlank()) {
+            baseDetails
+        } else {
+            val cacheRow = TrackInfoValue(R.string.track_info_cache_location, cacheLocation!!)
+            val sourceIdx = baseDetails.indexOfFirst { it.labelRes == R.string.track_info_source }
+            if (sourceIdx >= 0) {
+                baseDetails.toMutableList().apply { add(sourceIdx + 1, cacheRow) }
+            } else {
+                listOf(cacheRow) + baseDetails
+            }
+        }
+    }
     val quality = remember(track) { trackAudioQuality(track) }
     val artwork = rememberArtworkThumbnail(track.artworkPath, targetPx = 480)
     val metadata = remember(track.metadataJson) { track.metadataObject() }
@@ -213,7 +308,8 @@ internal fun TrackInfoContent(track: LibraryTrack, modifier: Modifier = Modifier
             items(details, key = { it.labelRes }, contentType = { "track_info_row" }) { detail ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 9.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.Top) {
                     Text(stringResource(detail.labelRes), Modifier.weight(0.42f), style = MaterialTheme.typography.bodySmall, color = colors.textMuted)
-                    Text(detail.value, Modifier.weight(0.58f), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = colors.textMain, textAlign = TextAlign.End)
+                    val displayValue = detail.valueRes?.let { stringResource(it) } ?: detail.value
+                    Text(displayValue, Modifier.weight(0.58f), style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = colors.textMain, textAlign = TextAlign.End)
                 }
             }
         }

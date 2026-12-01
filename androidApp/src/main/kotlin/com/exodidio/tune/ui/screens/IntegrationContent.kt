@@ -1,5 +1,9 @@
 package com.exodidio.tune.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -29,9 +33,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.exodidio.tune.R
+import com.exodidio.tune.lyrics.LyricTimingDelayPresetsMs
 import com.exodidio.tune.lyrics.LyricsSettings
 import com.exodidio.tune.lyrics.LyricsSourceId
 import com.exodidio.tune.lyrics.SystemLyricMode
+import com.exodidio.tune.lyrics.normalizeLyricDelayPresetMs
 import com.exodidio.tune.lyrics.orderedSources
 import com.exodidio.tune.netease.NeteaseWireConfig
 import com.exodidio.tune.netease.NeteaseWireMode
@@ -50,8 +56,10 @@ import com.exodidio.tune.ui.components.TunePillButton
 import com.exodidio.tune.ui.components.TunePillButtonVariant
 import com.exodidio.tune.ui.components.TuneSwitch
 import com.exodidio.tune.ui.components.TuneTextField
+import com.exodidio.tune.ui.components.TuneTrackSlider
 import com.exodidio.tune.ui.theme.LocalTuneColors
 import dev.chrisbanes.haze.HazeState
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -60,6 +68,7 @@ internal fun IntegrationContent(
     onServiceStatusSelected: () -> Unit,
     onNeteasePlaylistsSelected: () -> Unit,
     modifier: Modifier = Modifier,
+    onNcmImportSelected: () -> Unit = {},
     hazeState: HazeState? = null,
 ) {
     val context = LocalContext.current
@@ -90,8 +99,14 @@ internal fun IntegrationContent(
                         leadingSymbol = MaterialSymbols.MusicNote,
                         onClick = onNeteasePlaylistsSelected,
                     ),
+                    ActionListItem(
+                        labelRes = R.string.settings_ncm_import,
+                        leadingSymbol = MaterialSymbols.Album,
+                        onClick = onNcmImportSelected,
+                    ),
                 ),
                 containerStyle = ActionListContainerStyle.Plain,
+                dividerStyle = ActionListDividerStyle.InsetForLeadingIcon,
             )
         }
         LabeledCard(label = stringResource(R.string.integration_section_remote)) {
@@ -213,11 +228,21 @@ internal fun LyricsContent(
     settings: LyricsSettings,
     onSourcesChanged: (List<LyricsSourceId>, Set<LyricsSourceId>) -> Unit,
     onWordFallbackChanged: (LyricsSourceId?) -> Unit,
-    onSystemLyricModeChanged: (SystemLyricMode) -> Unit,
-    onStandaloneLyricNotificationChanged: (Boolean) -> Unit,
-    onHyperosSuperIslandChanged: (Boolean) -> Unit,
+    onSystemLyricModeChanged: (SystemLyricMode) -> Unit = {},
+    onStandaloneLyricNotificationChanged: (Boolean) -> Unit = {},
+    onHyperosSuperIslandChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
     hazeState: HazeState? = null,
+    lyricsFontLevel: Int = 1,
+    onLyricsFontLevelChanged: (Int) -> Unit = {},
+    springStrength: Float = settings.lyricSpringStrength,
+    onSpringStrengthChanged: (Float) -> Unit = {},
+    focusReturnDelayMs: Long = settings.lyricFocusReturnDelayMs,
+    onFocusReturnDelayChanged: (Long) -> Unit = {},
+    autoFullscreen: Boolean = settings.lyricAutoFullscreen,
+    onAutoFullscreenChanged: (Boolean) -> Unit = {},
+    autoFullscreenDelayMs: Long = settings.lyricAutoFullscreenDelayMs,
+    onAutoFullscreenDelayChanged: (Long) -> Unit = {},
     onAutoAlignChanged: (Boolean) -> Unit = {},
     onPerSongLyricsConfigChanged: (Boolean) -> Unit = {},
     onAutoSyncModelsSelected: () -> Unit = {},
@@ -250,7 +275,101 @@ internal fun LyricsContent(
         commit()
     }
 
+    val delayOptions = LyricTimingDelayPresetsMs.map { delayMs ->
+        val seconds = (delayMs / 1_000L).toInt()
+        SelectionOption(
+            value = delayMs,
+            label = stringResource(R.string.playback_lyrics_delay_seconds, seconds),
+        )
+    }
+
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        LabeledCard(label = stringResource(R.string.lyrics_motion_section)) {
+            Selection(
+                labelRes = R.string.appearance_lyrics_font_title,
+                options = listOf(
+                    SelectionOption(0, R.string.appearance_lyrics_font_small),
+                    SelectionOption(1, R.string.appearance_lyrics_font_standard),
+                    SelectionOption(2, R.string.appearance_lyrics_font_large),
+                ),
+                selectedValue = lyricsFontLevel,
+                onValueSelected = onLyricsFontLevelChanged,
+                hazeState = hazeState,
+            )
+            ActionListDivider(style = ActionListDividerStyle.FullWidth)
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.playback_lyrics_spring_strength),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = colors.textMain,
+                    )
+                    Text(
+                        text = springStrength.roundToInt().toString(),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.textMuted,
+                    )
+                }
+                TuneTrackSlider(
+                    value = springStrength,
+                    valueRange = 40f..200f,
+                    onValueChange = onSpringStrengthChanged,
+                    onValueChangeFinished = {},
+                    modifier = Modifier.fillMaxWidth(),
+                    trackHeight = 6.dp,
+                    activeTrackColor = colors.primary,
+                    inactiveTrackColor = colors.buttonSecondary,
+                    trackAlignment = Alignment.TopCenter,
+                )
+            }
+            ActionListDivider(style = ActionListDividerStyle.FullWidth)
+            Selection(
+                labelRes = R.string.playback_lyrics_focus_return_delay,
+                options = delayOptions,
+                selectedValue = normalizeLyricDelayPresetMs(focusReturnDelayMs),
+                onValueSelected = onFocusReturnDelayChanged,
+                hazeState = hazeState,
+            )
+            ActionListDivider(style = ActionListDividerStyle.FullWidth)
+            ActionList(
+                items = listOf(
+                    ActionListItem(
+                        labelRes = R.string.playback_lyrics_auto_fullscreen,
+                        trailingContent = {
+                            TuneSwitch(
+                                checked = autoFullscreen,
+                                onCheckedChange = onAutoFullscreenChanged,
+                            )
+                        },
+                        onClick = { onAutoFullscreenChanged(!autoFullscreen) },
+                    ),
+                ),
+                containerStyle = ActionListContainerStyle.Plain,
+            )
+            AnimatedVisibility(
+                visible = autoFullscreen,
+                enter = fadeIn(animationSpec = tween(durationMillis = 200)),
+                exit = fadeOut(animationSpec = tween(durationMillis = 150)),
+            ) {
+                Column {
+                    ActionListDivider(style = ActionListDividerStyle.FullWidth)
+                    Selection(
+                        labelRes = R.string.playback_lyrics_auto_fullscreen_delay,
+                        options = delayOptions,
+                        selectedValue = normalizeLyricDelayPresetMs(autoFullscreenDelayMs),
+                        onValueSelected = onAutoFullscreenDelayChanged,
+                        hazeState = hazeState,
+                    )
+                }
+            }
+        }
         LabeledCard(label = stringResource(R.string.lyrics_sources_order_description)) {
             ActionList(
                 items = order.withIndex().map { (index, source) ->

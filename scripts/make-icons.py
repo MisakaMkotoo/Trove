@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the Tune launcher icon set from brand/icon-source.png (GPLv3).
+"""Generate the Trove launcher icon set from brand/icon-source.png (GPLv3).
 
 Adaptive backdrop handling (the source may be transparent, dark-backed,
 light-backed, or full-bleed opaque):
@@ -9,7 +9,7 @@ light-backed, or full-bleed opaque):
 - otherwise                    -> opaque full-bleed (centered at 92% on transparent)
 
 Outputs: legacy mipmap PNGs (transparent), adaptive foreground/background/
-monochrome, drawable-nodpi mirrors, about drawable, Play-Store listing icon.
+monochrome, drawable-nodpi mirrors, Play-Store listing icon.
 Rewrites mipmap-anydpi-v26 XMLs and the background color value (sampled
 brand color). Deletes stale legacy .webp icons. Fails loudly on bad input.
 """
@@ -25,7 +25,6 @@ PLAYSTORE = os.path.join(ROOT, "androidApp", "src", "main", "ic_launcher-playsto
 
 DENSITIES = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
 FG_SIZE = 432
-ABOUT_SIZE = 512
 STORE_SIZE = 512
 
 
@@ -166,10 +165,6 @@ def main():
     expected += [("drawable-nodpi/ic_launcher_monochrome.png", FG_SIZE),
                  ("drawable-nodpi/ic_launcher_foreground.png", FG_SIZE),
                  ("drawable-nodpi/ic_launcher_background.png", FG_SIZE)]
-
-    about = fit(art, ABOUT_SIZE, 1.0 if full_bleed else 0.96)
-    about.save(os.path.join(nodpi, "tune_about_app_icon.png"))
-    expected.append(("drawable-nodpi/tune_about_app_icon.png", ABOUT_SIZE))
 
     store_bg = Image.new("RGBA", (STORE_SIZE, STORE_SIZE), red)
     if full_bleed:

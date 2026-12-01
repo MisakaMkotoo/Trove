@@ -97,6 +97,18 @@ internal fun FunFeaturesSettingsContent(
                         },
                         onClick = { onSettingsChanged(settings.copy(lyricsGravity = !settings.lyricsGravity)) },
                     ),
+                    ActionListItem(
+                        labelRes = R.string.fun_card_inspect_title,
+                        leadingSymbol = MaterialSymbols.Image,
+                        subtitle = stringResource(R.string.fun_card_inspect_desc),
+                        trailingContent = {
+                            TuneSwitch(
+                                checked = settings.cardInspectPreview,
+                                onCheckedChange = { onSettingsChanged(settings.copy(cardInspectPreview = it)) },
+                            )
+                        },
+                        onClick = { onSettingsChanged(settings.copy(cardInspectPreview = !settings.cardInspectPreview)) },
+                    ),
                 ),
                 containerStyle = ActionListContainerStyle.Plain,
                 dividerStyle = ActionListDividerStyle.InsetForLeadingIcon,

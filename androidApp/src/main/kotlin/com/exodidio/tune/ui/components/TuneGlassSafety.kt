@@ -10,7 +10,7 @@ import com.exodidio.tune.settings.ControlStyle
 import com.kyant.backdrop.Backdrop
 import com.kyant.shapes.Capsule
 
-val LocalControlStyle = staticCompositionLocalOf { ControlStyle.Frosted }
+val LocalControlStyle = staticCompositionLocalOf { ControlStyle.LiquidGlass }
 val LocalLiquidGlassBlurDp = staticCompositionLocalOf { com.exodidio.tune.settings.DefaultLiquidGlassBlurDp }
 val LocalTuneBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 

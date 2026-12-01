@@ -1,11 +1,22 @@
 package com.exodidio.tune.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.exodidio.tune.R
+import com.exodidio.tune.player.AppleBackdropSettings
+import com.exodidio.tune.player.DynamicBackdropSettings
 import com.exodidio.tune.player.MediaNotificationStyle
 import com.exodidio.tune.settings.PlayerTheme
 import com.exodidio.tune.ui.components.ActionList
@@ -14,28 +25,41 @@ import com.exodidio.tune.ui.components.ActionListDivider
 import com.exodidio.tune.ui.components.ActionListDividerStyle
 import com.exodidio.tune.ui.components.ActionListItem
 import com.exodidio.tune.ui.components.Card
+import com.exodidio.tune.ui.components.MaterialSymbols
 import com.exodidio.tune.ui.components.Selection
 import com.exodidio.tune.ui.components.SelectionOption
 import com.exodidio.tune.ui.components.TuneSwitch
+import com.exodidio.tune.ui.theme.LocalTuneColors
 import dev.chrisbanes.haze.HazeState
 
+@Suppress("UNUSED_PARAMETER")
 @Composable
 internal fun PlayerAppearanceContent(
     playerTheme: PlayerTheme,
     onPlayerThemeSelected: (PlayerTheme) -> Unit,
     adaptiveTextColor: Boolean,
     onAdaptiveTextColorChanged: (Boolean) -> Unit,
-    onAppleBackdropSelected: () -> Unit,
-    onDynamicBackdropSelected: () -> Unit,
+    onAppleBackdropSelected: () -> Unit = {},
+    onDynamicBackdropSelected: () -> Unit = {},
     keepScreenOn: Boolean,
     onKeepScreenOnChanged: (Boolean) -> Unit,
-    lyricsFontLevel: Int,
-    onLyricsFontLevelChanged: (Int) -> Unit,
+    lyricsFontLevel: Int = 1,
+    onLyricsFontLevelChanged: (Int) -> Unit = {},
     mediaNotificationStyle: MediaNotificationStyle = MediaNotificationStyle.Default,
     onMediaNotificationStyleSelected: (MediaNotificationStyle) -> Unit = {},
+    appleBackdrop: AppleBackdropSettings = AppleBackdropSettings.Default,
+    onAppleBackdropChanged: (AppleBackdropSettings) -> Unit = {},
+    dynamicBackdrop: DynamicBackdropSettings = DynamicBackdropSettings.Default,
+    onDynamicBackdropChanged: (DynamicBackdropSettings) -> Unit = {},
+    onMeshPresetsSelected: () -> Unit = {},
+    onLyricsSettingsSelected: () -> Unit = {},
     modifier: Modifier = Modifier,
     hazeState: HazeState? = null,
 ) {
+    val showAppleBackdrop = playerTheme == PlayerTheme.Apple || playerTheme == PlayerTheme.Distorted
+    val showDynamicBackdrop = playerTheme == PlayerTheme.Dynamic
+    val colors = LocalTuneColors.current
+
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -53,20 +77,6 @@ internal fun PlayerAppearanceContent(
                 selectedValue = playerTheme,
                 onValueSelected = onPlayerThemeSelected,
                 hazeState = hazeState,
-            )
-            ActionListDivider(style = ActionListDividerStyle.FullWidth)
-            ActionList(
-                items = listOf(
-                    ActionListItem(
-                        labelRes = R.string.appearance_apple_backdrop_settings,
-                        onClick = onAppleBackdropSelected,
-                    ),
-                    ActionListItem(
-                        labelRes = R.string.appearance_dynamic_backdrop_settings,
-                        onClick = onDynamicBackdropSelected,
-                    ),
-                ),
-                containerStyle = ActionListContainerStyle.Plain,
             )
         }
         Card {
@@ -97,18 +107,6 @@ internal fun PlayerAppearanceContent(
             )
             ActionListDivider(style = ActionListDividerStyle.FullWidth)
             Selection(
-                labelRes = R.string.appearance_lyrics_font_title,
-                options = listOf(
-                    SelectionOption(0, R.string.appearance_lyrics_font_small),
-                    SelectionOption(1, R.string.appearance_lyrics_font_standard),
-                    SelectionOption(2, R.string.appearance_lyrics_font_large),
-                ),
-                selectedValue = lyricsFontLevel,
-                onValueSelected = onLyricsFontLevelChanged,
-                hazeState = hazeState,
-            )
-            ActionListDivider(style = ActionListDividerStyle.FullWidth)
-            Selection(
                 labelRes = R.string.appearance_media_notification_style_title,
                 options = MediaNotificationStyle.entries.map { style ->
                     SelectionOption(value = style, labelRes = style.labelRes)
@@ -117,6 +115,54 @@ internal fun PlayerAppearanceContent(
                 onValueSelected = onMediaNotificationStyleSelected,
                 hazeState = hazeState,
             )
+            ActionListDivider(style = ActionListDividerStyle.FullWidth)
+            ActionList(
+                items = listOf(
+                    ActionListItem(
+                        labelRes = R.string.lyrics_service_title,
+                        leadingSymbol = MaterialSymbols.Lyrics,
+                        onClick = onLyricsSettingsSelected,
+                    ),
+                ),
+                containerStyle = ActionListContainerStyle.Plain,
+            )
+        }
+        AnimatedVisibility(
+            visible = showAppleBackdrop,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = stringResource(R.string.appearance_apple_backdrop_settings),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.textMuted,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+                )
+                AppleBackdropSettingsContent(
+                    settings = appleBackdrop,
+                    onSettingsChanged = onAppleBackdropChanged,
+                )
+            }
+        }
+        AnimatedVisibility(
+            visible = showDynamicBackdrop,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = stringResource(R.string.appearance_dynamic_backdrop_settings),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.textMuted,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+                )
+                DynamicBackdropSettingsContent(
+                    settings = dynamicBackdrop,
+                    onSettingsChanged = onDynamicBackdropChanged,
+                    onMeshPresetsSelected = onMeshPresetsSelected,
+                )
+            }
         }
     }
 }

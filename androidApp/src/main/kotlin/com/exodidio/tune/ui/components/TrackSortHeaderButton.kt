@@ -61,6 +61,9 @@ fun <T> LibrarySortHeaderButton(
         width = 220.dp,
         hazeState = hazeState,
         shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+        morphFromAnchor = true,
+        morphAnchorCenter = true,
+        morphBall = false,
         anchor = {
             TuneGlassIconButton(
                 hazeState = hazeState,
@@ -96,7 +99,7 @@ fun <T> LibrarySortHeaderButton(
 }
 
 @Composable
-private fun <T> LibrarySortMenu(
+internal fun <T> LibrarySortMenu(
     options: List<LibrarySortOption<T>>,
     selectedOption: T,
     sortOrder: SortOrder,

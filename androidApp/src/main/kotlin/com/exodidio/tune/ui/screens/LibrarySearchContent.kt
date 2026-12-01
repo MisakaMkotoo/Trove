@@ -34,7 +34,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items as rowItems
 import androidx.compose.foundation.lazy.itemsIndexed as columnItemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -48,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -72,6 +75,7 @@ import com.exodidio.tune.sync.LibraryTrack
 import com.exodidio.tune.ui.components.AlbumContextMenu
 import com.exodidio.tune.ui.components.AlbumRow
 import com.exodidio.tune.ui.components.ArtistRow
+import com.exodidio.tune.ui.components.CollapsingPageTitleContainer
 import com.exodidio.tune.ui.components.DiscCard
 import com.exodidio.tune.ui.components.HeroCard
 import com.exodidio.tune.ui.components.LibraryTextFilter
@@ -79,6 +83,7 @@ import com.exodidio.tune.ui.components.LocalNeteaseEntityMenuActions
 import com.exodidio.tune.ui.components.LocalReduceMotion
 import com.exodidio.tune.ui.components.MaterialSymbol
 import com.exodidio.tune.ui.components.MaterialSymbols
+import com.exodidio.tune.ui.components.ReportPageHeaderScroll
 import com.exodidio.tune.ui.components.TrackContextBottomSheetRequest
 import com.exodidio.tune.ui.components.TrackContextMenu
 import com.exodidio.tune.ui.components.TrackContextMenuActions
@@ -107,6 +112,7 @@ internal fun LibrarySearchContent(
     uiState: LibrarySearchUiState,
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(),
+    showLargeTitle: Boolean = false,
     onQueryChange: (String) -> Unit = {},
     onTrackClick: (String) -> Unit = {},
     onAlbumClick: (String) -> Unit = {},
@@ -138,67 +144,85 @@ internal fun LibrarySearchContent(
     }
     var contextTrack by remember { mutableStateOf<LibraryTrack?>(null) }
     var contextAlbumId by remember { mutableStateOf<String?>(null) }
+    var contextOnlinePlaylistId by remember { mutableStateOf<Long?>(null) }
+    var contextOnlineArtistId by remember { mutableStateOf<Long?>(null) }
     val tracksByAlbum = remember(uiState.allTracks) { tracksByAlbumId(uiState.allTracks) }
     val playlistArtworkByTrackId = remember(uiState.allTracks) { uiState.allTracks.associateBy({ it.id }, { it.artworkPath }) }
     val trackIndexByIdMap = remember(uiState.tracks) { trackIndexById(uiState.tracks) }
+    var activeListState by remember { mutableStateOf<LazyListState?>(null) }
+    var titleCollapsedPx by remember { mutableFloatStateOf(0f) }
+    ReportPageHeaderScroll(
+        isScrolled = {
+            val state = activeListState
+            val listScrolled = state != null && (state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 0)
+            (showLargeTitle && titleCollapsedPx > 0f) || listScrolled
+        },
+        isTitleCollapsed = { false },
+    )
     BoxWithConstraints(modifier.fillMaxSize()) {
     val trackDividerWidth = maxWidth * 0.8f
-    Column(Modifier.fillMaxSize()) {
-        LibraryTextFilter(
-            value = uiState.query,
-            onValueChange = onQueryChange,
-            placeholder = stringResource(
-                if (uiState.onlineMode) R.string.search_netease_placeholder else R.string.library_search_placeholder,
-            ),
-            onlineMode = null,
-            onOnlineModeChange = onOnlineModeChange,
-            onSubmit = { if (uiState.onlineMode) onOnlineSubmit() },
-            modifier = Modifier.padding(top = contentPadding.calculateTopPadding()),
-        )
-        val reduceMotion = LocalReduceMotion.current
-        SearchModeTabBar(
-            onlineMode = uiState.onlineMode,
-            reduceMotion = reduceMotion,
-            onOnlineModeChange = onOnlineModeChange,
-        )
-        val showSuggestions = uiState.onlineMode &&
-            uiState.query.isNotBlank() &&
-            !uiState.onlineLoading &&
-            uiState.onlineQuery != uiState.query.trim() &&
-            uiState.onlineSuggestions.isNotEmpty()
-        val searchSurfaceKey = if (uiState.onlineMode) {
-            when {
-                showSuggestions -> "online_suggest"
-                uiState.onlineLoading -> "online_loading"
-                uiState.onlineError != null -> "online_error"
-                uiState.onlineQuery.isBlank() || uiState.query.isBlank() -> "online_idle"
-                uiState.onlineTracks.isEmpty() && uiState.onlinePlaylists.isEmpty() &&
-                    uiState.onlineArtists.isEmpty() && uiState.onlineAlbums.isEmpty() &&
-                    uiState.onlinePlaylistError == null && uiState.onlineArtistError == null &&
-                    uiState.onlineAlbumError == null -> "online_empty"
-                else -> "online_results"
-            }
-        } else {
-            when {
-                uiState.query.isBlank() -> "local_empty"
-                uiState.isLoaded && uiState.tracks.isEmpty() && uiState.albums.isEmpty() &&
-                    uiState.artists.isEmpty() && uiState.playlists.isEmpty() &&
-                    uiState.composers.isEmpty() -> "local_no_results"
-                else -> "local_results"
-            }
-        }
-        if (uiState.onlineMode && searchSurfaceKey == "online_results") {
-            OnlineSearchCategoryBar(
-                selected = uiState.onlineCategory,
-                songsCount = uiState.onlineTracks.size,
-                playlistsCount = uiState.onlinePlaylists.size,
-                artistsCount = uiState.onlineArtists.size,
-                albumsCount = uiState.onlineAlbums.size,
-                onSelect = onOnlineCategoryChange,
+    val searchBody: @Composable (Modifier) -> Unit = { bodyModifier ->
+        Column(bodyModifier.fillMaxSize()) {
+            LibraryTextFilter(
+                value = uiState.query,
+                onValueChange = onQueryChange,
+                placeholder = stringResource(
+                    if (uiState.onlineMode) R.string.search_netease_placeholder else R.string.library_search_placeholder,
+                ),
+                onlineMode = null,
+                onOnlineModeChange = onOnlineModeChange,
+                onSubmit = { if (uiState.onlineMode) onOnlineSubmit() },
+                modifier = if (showLargeTitle) {
+                    Modifier
+                } else {
+                    Modifier.padding(top = contentPadding.calculateTopPadding())
+                },
             )
-        }
-        AnimatedContent(
-            targetState = uiState.onlineMode to searchSurfaceKey,
+            val reduceMotion = LocalReduceMotion.current
+            SearchModeTabBar(
+                onlineMode = uiState.onlineMode,
+                reduceMotion = reduceMotion,
+                onOnlineModeChange = onOnlineModeChange,
+            )
+            val showSuggestions = uiState.onlineMode &&
+                uiState.query.isNotBlank() &&
+                !uiState.onlineLoading &&
+                uiState.onlineQuery != uiState.query.trim() &&
+                uiState.onlineSuggestions.isNotEmpty()
+            val searchSurfaceKey = if (uiState.onlineMode) {
+                when {
+                    showSuggestions -> "online_suggest"
+                    uiState.onlineLoading -> "online_loading"
+                    uiState.onlineError != null -> "online_error"
+                    uiState.onlineQuery.isBlank() || uiState.query.isBlank() -> "online_idle"
+                    uiState.onlineTracks.isEmpty() && uiState.onlinePlaylists.isEmpty() &&
+                        uiState.onlineArtists.isEmpty() && uiState.onlineAlbums.isEmpty() &&
+                        uiState.onlinePlaylistError == null && uiState.onlineArtistError == null &&
+                        uiState.onlineAlbumError == null -> "online_empty"
+                    else -> "online_results"
+                }
+            } else {
+                when {
+                    uiState.query.isBlank() -> "local_empty"
+                    uiState.isLoaded && uiState.tracks.isEmpty() && uiState.albums.isEmpty() &&
+                        uiState.artists.isEmpty() && uiState.playlists.isEmpty() &&
+                        uiState.composers.isEmpty() -> "local_no_results"
+                    else -> "local_results"
+                }
+            }
+            if (uiState.onlineMode && searchSurfaceKey == "online_results") {
+                OnlineSearchCategoryBar(
+                    selected = uiState.onlineCategory,
+                    songsCount = uiState.onlineTracks.size,
+                    playlistsCount = uiState.onlinePlaylists.size,
+                    artistsCount = uiState.onlineArtists.size,
+                    albumsCount = uiState.onlineAlbums.size,
+                    onSelect = onOnlineCategoryChange,
+                )
+            }
+            val targetSurfaceState = uiState.onlineMode to searchSurfaceKey
+            AnimatedContent(
+            targetState = targetSurfaceState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             transitionSpec = {
                 if (reduceMotion) {
@@ -218,8 +242,18 @@ internal fun LibrarySearchContent(
                 }
             },
             label = "search-surface-transition",
-        ) { (_, surfaceKey) ->
-        LazyColumn(contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding())) {
+        ) { stateKey ->
+        val (_, surfaceKey) = stateKey
+        val listState = rememberLazyListState()
+        LaunchedEffect(stateKey == targetSurfaceState, listState) {
+            if (stateKey == targetSurfaceState) {
+                activeListState = listState
+            }
+        }
+        LazyColumn(
+            state = listState,
+            contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()),
+        ) {
             when (surfaceKey) {
                 "online_suggest" -> {
                         item("online_suggest_header") {
@@ -380,13 +414,21 @@ internal fun LibrarySearchContent(
                                     topPadding = 24.dp,
                                     onHeaderClick = { onOnlineCategoryChange(OnlineSearchCategory.Playlists) },
                                 ) { playlist ->
-                                    DiscCard(
-                                        title = playlist.name,
-                                        subtitle = playlist.creator.ifBlank { stringResource(R.string.netease_track_count, playlist.trackCount) },
-                                        artworkPath = playlist.artworkPath,
-                                        fallbackSymbol = MaterialSymbols.QueueMusic,
-                                        onClick = { onOnlinePlaylistClick(playlist.id) },
-                                    )
+                                    NeteasePlaylistCardContextMenu(
+                                        playlist = playlist.asDiscoverPlaylist(),
+                                        expanded = contextOnlinePlaylistId == playlist.id,
+                                        onDismiss = { if (contextOnlinePlaylistId == playlist.id) contextOnlinePlaylistId = null },
+                                    ) {
+                                        DiscCard(
+                                            title = playlist.name,
+                                            subtitle = playlist.creator.ifBlank { stringResource(R.string.netease_track_count, playlist.trackCount) },
+                                            artworkPath = playlist.artworkPath,
+                                            fallbackSymbol = MaterialSymbols.QueueMusic,
+                                            onClick = { onOnlinePlaylistClick(playlist.id) },
+                                            onLongClick = { contextOnlinePlaylistId = playlist.id },
+                                            zoomKey = "playlist-cover:${playlist.id}",
+                                        )
+                                    }
                                 }
                                 uiState.onlineArtistError?.let { message ->
                                     item("online_artists_error") {
@@ -400,21 +442,31 @@ internal fun LibrarySearchContent(
                                     topPadding = 16.dp,
                                     onHeaderClick = { onOnlineCategoryChange(OnlineSearchCategory.Artists) },
                                 ) { artist ->
-                                    DiscCard(
-                                        title = artist.name,
-                                        subtitle = "",
-                                        artworkPath = artist.artworkPath,
-                                        fallbackSymbol = MaterialSymbols.Person,
-                                        artworkShape = CircleShape,
-                                        onClick = {
-                                            if (artist.id > 0L) {
-                                                neteaseEntityActions.onOpenArtist(artist.id, artist.name)
-                                            } else {
-                                                onQueryChange(artist.name)
-                                                onOnlineSubmit()
-                                            }
-                                        },
-                                    )
+                                    val openArtist: () -> Unit = {
+                                        if (artist.id > 0L) {
+                                            neteaseEntityActions.onOpenArtist(artist.id, artist.name)
+                                        } else {
+                                            onQueryChange(artist.name)
+                                            onOnlineSubmit()
+                                        }
+                                    }
+                                    MineArtistCardContextMenu(
+                                        artist = artist.asMineArtist(),
+                                        expanded = contextOnlineArtistId == artist.id,
+                                        onDismiss = { if (contextOnlineArtistId == artist.id) contextOnlineArtistId = null },
+                                        onOpen = openArtist,
+                                    ) {
+                                        DiscCard(
+                                            title = artist.name,
+                                            subtitle = "",
+                                            artworkPath = artist.artworkPath,
+                                            fallbackSymbol = MaterialSymbols.Person,
+                                            artworkShape = CircleShape,
+                                            onClick = openArtist,
+                                            onLongClick = { contextOnlineArtistId = artist.id },
+                                            zoomKey = "artist-cover:${artist.id}",
+                                        )
+                                    }
                                 }
                                 uiState.onlineAlbumError?.let { message ->
                                     item("online_albums_error") {
@@ -443,6 +495,7 @@ internal fun LibrarySearchContent(
                                                 onOnlineSubmit()
                                             }
                                         },
+                                        zoomKey = "playlist-cover:album:${album.id}",
                                     )
                                 }
                             }
@@ -503,10 +556,17 @@ internal fun LibrarySearchContent(
                                         uiState.onlinePlaylists,
                                         key = { _, playlist -> "online_cat_playlist_${playlist.id}" },
                                     ) { _, playlist ->
-                                        OnlinePlaylistSearchRow(
-                                            playlist = playlist,
-                                            onClick = { onOnlinePlaylistClick(playlist.id) },
-                                        )
+                                        NeteasePlaylistCardContextMenu(
+                                            playlist = playlist.asDiscoverPlaylist(),
+                                            expanded = contextOnlinePlaylistId == playlist.id,
+                                            onDismiss = { if (contextOnlinePlaylistId == playlist.id) contextOnlinePlaylistId = null },
+                                        ) {
+                                            OnlinePlaylistSearchRow(
+                                                playlist = playlist,
+                                                onClick = { onOnlinePlaylistClick(playlist.id) },
+                                                onLongClick = { contextOnlinePlaylistId = playlist.id },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -525,18 +585,28 @@ internal fun LibrarySearchContent(
                                         uiState.onlineArtists,
                                         key = { _, artist -> "online_cat_artist_${artist.id}" },
                                     ) { _, artist ->
-                                        ArtistRow(
-                                            name = artist.name,
-                                            artworkPath = artist.artworkPath,
-                                            onClick = {
-                                                if (artist.id > 0L) {
-                                                    neteaseEntityActions.onOpenArtist(artist.id, artist.name)
-                                                } else {
-                                                    onQueryChange(artist.name)
-                                                    onOnlineSubmit()
-                                                }
-                                            },
-                                        )
+                                        val openArtist: () -> Unit = {
+                                            if (artist.id > 0L) {
+                                                neteaseEntityActions.onOpenArtist(artist.id, artist.name)
+                                            } else {
+                                                onQueryChange(artist.name)
+                                                onOnlineSubmit()
+                                            }
+                                        }
+                                        MineArtistCardContextMenu(
+                                            artist = artist.asMineArtist(),
+                                            expanded = contextOnlineArtistId == artist.id,
+                                            onDismiss = { if (contextOnlineArtistId == artist.id) contextOnlineArtistId = null },
+                                            onOpen = openArtist,
+                                        ) {
+                                            ArtistRow(
+                                                name = artist.name,
+                                                artworkPath = artist.artworkPath,
+                                                onClick = openArtist,
+                                                onLongClick = { contextOnlineArtistId = artist.id },
+                                                zoomKey = "artist-cover:${artist.id}",
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -569,6 +639,7 @@ internal fun LibrarySearchContent(
                                                     onOnlineSubmit()
                                                 }
                                             },
+                                            zoomKey = "playlist-cover:album:${album.id}",
                                         )
                                     }
                                 }
@@ -615,11 +686,12 @@ internal fun LibrarySearchContent(
                             fallbackSymbol = MaterialSymbols.Album,
                             onClick = { onAlbumClick(album.id) },
                             onLongClick = { contextAlbumId = album.id },
+                            zoomKey = "album-cover:${album.id}",
                         )
                     }
                 }
                 searchSection(R.string.library_artists, uiState.artists, { it.id }, topPadding = 16.dp) { artist ->
-                    DiscCard(artist.name, "", artworkPath = artist.artworkPath, fallbackSymbol = MaterialSymbols.Person, artworkShape = CircleShape, onClick = { onArtistClick(artist.id) })
+                    DiscCard(artist.name, "", artworkPath = artist.artworkPath, fallbackSymbol = MaterialSymbols.Person, artworkShape = CircleShape, onClick = { onArtistClick(artist.id) }, zoomKey = "artist-cover:${artist.id}")
                 }
                 searchSection(R.string.library_playlists, uiState.playlists, { it.id }, topPadding = 16.dp) { playlist ->
                     DiscCard(
@@ -628,17 +700,38 @@ internal fun LibrarySearchContent(
                         artworkPath = playlist.trackIds.firstNotNullOfOrNull { playlistArtworkByTrackId[it] },
                         fallbackSymbol = MaterialSymbols.QueueMusic,
                         onClick = { onPlaylistClick(playlist.id) },
+                        zoomKey = "playlist-cover:${playlist.id}",
                     )
                 }
                 searchSection(R.string.library_composers, uiState.composers, { it.id }, topPadding = 16.dp) { composer ->
-                    DiscCard(composer.name, "", artworkPath = composer.artworkPath, fallbackSymbol = MaterialSymbols.StylusFountainPen, artworkShape = CircleShape, onClick = { onComposerClick(composer.id) })
+                    DiscCard(composer.name, "", artworkPath = composer.artworkPath, fallbackSymbol = MaterialSymbols.StylusFountainPen, artworkShape = CircleShape, onClick = { onComposerClick(composer.id) }, zoomKey = "composer:${composer.id}")
                 }
             }
         }
         }
     }
     }
-}
+    }
+    if (showLargeTitle) {
+        CollapsingPageTitleContainer(
+            title = stringResource(R.string.library_search),
+            topPadding = contentPadding.calculateTopPadding() + 8.dp,
+            horizontalPadding = 20.dp,
+            bottomPadding = 12.dp,
+            isChildAtTop = {
+                val state = activeListState
+                state == null || (state.firstVisibleItemIndex == 0 && state.firstVisibleItemScrollOffset == 0)
+            },
+            onCollapseMetricsChanged = { collapsedPx, _, _ ->
+                titleCollapsedPx = collapsedPx
+            },
+        ) { bodyModifier ->
+            searchBody(bodyModifier)
+        }
+    } else {
+        searchBody(Modifier.fillMaxSize())
+    }
+    }
 }
 
 private fun <T> LazyListScope.searchSection(
@@ -966,10 +1059,24 @@ private fun SearchCategoryEmptyCard() = Box(Modifier.padding(24.dp)) {
     )
 }
 
+private fun OnlinePlaylistInfo.asDiscoverPlaylist(): com.exodidio.tune.netease.DiscoverPlaylist =
+    com.exodidio.tune.netease.DiscoverPlaylist(
+        id = id.toString(),
+        name = name,
+        subtitle = creator,
+        coverUrl = coverUrl,
+        coverPath = artworkPath,
+        trackCount = trackCount,
+    )
+
+private fun com.exodidio.tune.netease.OnlineArtistInfo.asMineArtist(): com.exodidio.tune.netease.MineArtist =
+    com.exodidio.tune.netease.MineArtist(id = id.toString(), name = name, coverUrl = coverUrl)
+
 @Composable
 private fun OnlinePlaylistSearchRow(
     playlist: OnlinePlaylistInfo,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val colors = LocalTuneColors.current
     val reduceMotion = LocalReduceMotion.current
@@ -988,6 +1095,7 @@ private fun OnlinePlaylistSearchRow(
             .background(pressTint)
             .combinedClickable(
                 onClick = onClick,
+                onLongClick = onLongClick,
                 interactionSource = interactionSource,
                 indication = null,
             )

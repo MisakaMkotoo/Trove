@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,10 +38,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.exodidio.tune.ui.navigation.zoomSharedContainer
 import androidx.compose.ui.unit.Dp
 import com.exodidio.tune.R
 import com.exodidio.tune.ui.theme.LocalTuneColors
@@ -64,6 +67,16 @@ internal fun PlaylistRow(
     val colors = LocalTuneColors.current
     val reduceMotion = LocalReduceMotion.current
     val interactionSource = remember { MutableInteractionSource() }
+    val playlistZoomKey = "playlist-cover:$playlistId"
+    // 按下即预热详情页封面（Hero 480 + 前 12 行缩略图），把解码挪出转场首帧。
+    val context = LocalContext.current
+    LaunchedEffect(interactionSource, artworkPaths) {
+        interactionSource.interactions.collect { interaction ->
+            if (interaction is PressInteraction.Press) {
+                prewarmLocalPlaylistDetails(context, artworkPaths)
+            }
+        }
+    }
     val pressed by interactionSource.collectIsPressedAsState()
     val pressTint by animateColorAsState(
         targetValue = if (pressed && !reduceMotion) colors.textMain.copy(alpha = 0.05f) else Color.Transparent,
@@ -84,7 +97,14 @@ internal fun PlaylistRow(
             .padding(start = 24.dp, top = 8.dp, end = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PlaylistArtwork(playlistId, artworkPaths, artworkUrl = artworkUrl)
+        Box(
+            Modifier.zoomSharedContainer(
+                playlistZoomKey,
+                clipShape = RoundedCornerShape(TuneRadii.LargeArtwork),
+            ),
+        ) {
+            PlaylistArtwork(playlistId, artworkPaths, artworkUrl = artworkUrl)
+        }
         Column(modifier = Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -142,6 +162,9 @@ internal fun PlaylistArtwork(
     modifier: Modifier = Modifier,
     size: Dp = 110.dp,
     artworkUrl: String? = null,
+    fillSize: Boolean = false,
+    minTargetPx: Int = 0,
+    showChrome: Boolean = true,
 ) {
     val colors = LocalTuneColors.current
     // 本地文件可能已被清理/迁移：先按传入路径乐观渲染，再在 IO 线程校验一次，避免组合期打磁盘。
@@ -155,14 +178,21 @@ internal fun PlaylistArtwork(
     }
     Box(
         modifier = modifier
-            .size(size)
-            .clip(RoundedCornerShape(TuneRadii.LargeArtwork))
-            .background(colors.glassElevated)
-            .border(0.5.dp, colors.borderGlass, RoundedCornerShape(TuneRadii.LargeArtwork))
+            .then(if (fillSize) Modifier.fillMaxSize() else Modifier.size(size))
+            .then(
+                if (showChrome) {
+                    Modifier
+                        .clip(RoundedCornerShape(TuneRadii.LargeArtwork))
+                        .background(colors.glassElevated)
+                        .border(0.5.dp, colors.borderGlass, RoundedCornerShape(TuneRadii.LargeArtwork))
+                } else {
+                    Modifier.background(colors.glassElevated)
+                },
+            )
             .then(if (validPaths.size >= 4) Modifier.testTag("playlist-artwork-mosaic") else Modifier),
         contentAlignment = Alignment.Center,
     ) {
-        val targetPx = if (size > 110.dp) 480 else 128
+        val targetPx = maxOf(if (size > 110.dp) 480 else 128, minTargetPx)
         when {
             validPaths.size >= 4 -> {
                 Column(Modifier.fillMaxSize()) {

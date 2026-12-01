@@ -283,6 +283,7 @@ import com.exodidio.tune.ui.screens.TrackSortOption
     val onPlayPause: () -> Unit = {},
     val onNext: () -> Unit = {},
     val onSeek: (Long) -> Unit = {},
+    val onPlayTracks: (List<String>, Int) -> Unit = { _, _ -> },
     val onQueueTrackSelected: (String) -> Unit = {},
     val onQueueReordered: (List<String>) -> Unit = {},
     val onQueueTrackRemoved: (String) -> Unit = {},

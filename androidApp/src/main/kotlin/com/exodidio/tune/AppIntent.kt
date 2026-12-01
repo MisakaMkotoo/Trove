@@ -89,6 +89,8 @@ sealed interface AppIntent {
 
     data class SetMergeMineAndLibrary(val enabled: Boolean) : AppIntent
 
+    data class SetFeaturedCardStyle(val style: com.exodidio.tune.settings.FeaturedCardStyle) : AppIntent
+
     /** User picked the "Import M3U playlist" action. */
     data object ImportM3u : AppIntent
 

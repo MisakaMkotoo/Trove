@@ -27,6 +27,7 @@ fun LazyListScope.discGridItems(
     horizontalContentPadding: Dp = 0.dp,
     onClick: ((String) -> Unit)? = null,
     onLongClick: ((String) -> Unit)? = null,
+    zoomKeyPrefix: String? = null,
     itemWrapper: @Composable (DiscGridItem, Modifier, @Composable () -> Unit) -> Unit = { _, modifier, content ->
         Box(modifier) { content() }
     },
@@ -50,6 +51,7 @@ fun LazyListScope.discGridItems(
                         onClick = onClick?.let { { it(item.id) } },
                         onLongClick = onLongClick?.let { { it(item.id) } },
                         modifier = Modifier.fillMaxWidth(),
+                        zoomKey = zoomKeyPrefix?.let { "$it-cover:${item.id}" },
                     )
                 }
             }

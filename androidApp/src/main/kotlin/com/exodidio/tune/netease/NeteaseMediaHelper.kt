@@ -11,10 +11,14 @@ import com.exodidio.tune.sync.artistIdFor
 import com.exodidio.tune.sync.metadataObject
 import java.io.File
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -26,6 +30,8 @@ import kotlinx.serialization.json.put
 
 /** 网易云封面补齐、音频下载与曲目元数据辅助。 */
 internal object NeteaseMediaHelper {
+    private val activeDownloadAllJobs = ConcurrentHashMap<String, Pair<Job, Set<Long>>>()
+
     fun ensurePlaybackCover(trackId: String) {
         val app = NeteaseRepository.appContext ?: return
         val songId = NeteaseRepository.songIdForTrack(trackId) ?: return
@@ -128,7 +134,7 @@ internal object NeteaseMediaHelper {
                 coverPath = track.artworkPath,
                 downloadedFile = track.audioPath,
                 albumId = neteaseAlbumIdForTrack(track) ?: 0L,
-                artistIds = listOfNotNull(neteaseArtistIdForTrack(track)),
+                artistIds = neteaseArtistIdsForTrack(track),
             )
         }
         if (entries.isEmpty()) return
@@ -217,19 +223,31 @@ internal object NeteaseMediaHelper {
         return null
     }
 
-    /** 曲目关联的第一个网易云歌手 ID（含本地匹配曲目的回查）。 */
-    fun neteaseArtistIdForTrack(track: LibraryTrack): Long? {
-        track.metadataObject()?.get("neteaseArtistId")
-            ?.let { (it as? JsonPrimitive)?.contentOrNull }
-            ?.toLongOrNull()
-            ?.let { return it }
-        val songId = NeteaseRepository.songIdForTrack(track.id) ?: return null
-        NeteaseRepository.activePlaylists.value.forEach { playlist ->
-            playlist.entries.firstOrNull { it.songId == songId && it.artistIds.isNotEmpty() }
-                ?.let { return it.artistIds.first() }
+    /** 曲目关联的网易云歌手 ID 列表（按曲目歌手顺序，含本地匹配/歌单回查）。 */
+    fun neteaseArtistIdsForTrack(track: LibraryTrack): List<Long> {
+        val root = track.metadataObject()
+        val arrayIds = (root?.get("neteaseArtistIds") as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.toLongOrNull()?.takeIf { id -> id > 0L } }
+            .orEmpty()
+        if (arrayIds.isNotEmpty()) return arrayIds
+        val singleMetaId = root?.get("neteaseArtistId")
+            ?.let { (it as? JsonPrimitive)?.contentOrNull?.toLongOrNull()?.takeIf { id -> id > 0L } }
+        val songId = NeteaseRepository.songIdForTrack(track.id)
+        if (songId != null) {
+            NeteaseRepository.activePlaylists.value.forEach { playlist ->
+                playlist.entries.firstOrNull { it.songId == songId && it.artistIds.isNotEmpty() }
+                    ?.let { entry ->
+                        val resolved = entry.artistIds.filter { id -> id > 0L }
+                        if (resolved.isNotEmpty()) return resolved
+                    }
+            }
         }
-        return null
+        return listOfNotNull(singleMetaId)
     }
+
+    /** 曲目关联的第一个网易云歌手 ID（含本地匹配曲目的回查）。 */
+    fun neteaseArtistIdForTrack(track: LibraryTrack): Long? =
+        neteaseArtistIdsForTrack(track).firstOrNull()
 
     /** 下载并登记为已下载曲目（统一委托给 NeteaseDownloadManager，支持自选音质与 SAF 路径）。 */
     suspend fun ensureDownloaded(
@@ -244,6 +262,29 @@ internal object NeteaseMediaHelper {
         NeteaseDownloadManager.enqueue(context, playlistId, entry).await()
     }
 
+    suspend fun countPendingDownloads(context: Context, playlistId: String): Int =
+        withContext(Dispatchers.IO) {
+            val playlist = NeteaseRepository.playlistById(playlistId) ?: return@withContext 0
+            val app = context.applicationContext
+            playlist.entries.count { entry -> !isAudioPathAvailable(app, entry.downloadedFile) }
+        }
+
+    fun cancelDownloadAll(playlistId: String) {
+        val active = activeDownloadAllJobs.remove(playlistId)
+        active?.first?.cancel()
+        active?.second?.forEach { songId -> NeteaseDownloadManager.cancel(songId) }
+        NeteaseDownloadManager.cancelForPlaylist(playlistId)
+        NeteaseRepository.downloadProgressState.update { it - playlistId }
+    }
+
+    fun startDownloadAll(context: Context, playlistId: String) {
+        if (activeDownloadAllJobs.containsKey(playlistId)) return
+        val app = context.applicationContext
+        NeteaseRepository.ioScope.launch {
+            downloadAll(app, playlistId)
+        }
+    }
+
     suspend fun downloadAll(context: Context, playlistId: String): DownloadAllResult =
         withContext(Dispatchers.IO) {
             val playlist = NeteaseRepository.playlistById(playlistId) ?: return@withContext DownloadAllResult(0, 0)
@@ -252,20 +293,39 @@ internal object NeteaseMediaHelper {
                 !isAudioPathAvailable(app, entry.downloadedFile)
             }
             if (pending.isEmpty()) return@withContext DownloadAllResult(0, 0)
+            val job = currentCoroutineContext()[Job]
+            val pendingIds = pending.map { it.songId }.toSet()
+            if (job != null) {
+                activeDownloadAllJobs[playlistId] = job to pendingIds
+            }
             NeteaseRepository.downloadProgressState.update { it + (playlistId to (0 to pending.size)) }
             var done = 0
             var succeeded = 0
-            val deferreds = pending.map { entry ->
-                entry to NeteaseDownloadManager.enqueue(app, playlistId, entry)
+            try {
+                val deferreds = pending.map { entry ->
+                    entry to NeteaseDownloadManager.enqueue(app, playlistId, entry)
+                }
+                for ((_, deferred) in deferreds) {
+                    val res = try {
+                        deferred.await()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (err: Throwable) {
+                        Result.failure(err)
+                    }
+                    if (res.isSuccess) succeeded++
+                    done++
+                    NeteaseRepository.downloadProgressState.update { it + (playlistId to (done to pending.size)) }
+                }
+                DownloadAllResult(total = pending.size, succeeded = succeeded)
+            } finally {
+                if (job != null) {
+                    activeDownloadAllJobs.remove(playlistId, job to pendingIds)
+                } else {
+                    activeDownloadAllJobs.remove(playlistId)
+                }
+                NeteaseRepository.downloadProgressState.update { it - playlistId }
             }
-            for ((_, deferred) in deferreds) {
-                val res = runCatching { deferred.await() }.getOrElse { Result.failure(it) }
-                if (res.isSuccess) succeeded++
-                done++
-                NeteaseRepository.downloadProgressState.update { it + (playlistId to (done to pending.size)) }
-            }
-            NeteaseRepository.downloadProgressState.update { it - playlistId }
-            DownloadAllResult(total = pending.size, succeeded = succeeded)
         }
 
     /** 导入后按需补齐每首歌的封面（限制并发，失败忽略，不阻塞界面）。 */

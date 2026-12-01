@@ -81,4 +81,18 @@ class AlbumDetailsViewModelTest {
         assertEquals(true, collectionContextShowsAddToQueue(listOf("one", "two"), PlaybackQueueSnapshot(activeTrackIds = listOf("one"))))
         assertEquals(false, collectionContextShowsAddToQueue(listOf("one", "two"), PlaybackQueueSnapshot(activeTrackIds = listOf("one", "two"))))
     }
+
+    @Test
+    fun filterAlbumDetailTracksMatchesTitleOrArtistCaseInsensitively() {
+        val tracks = listOf(
+            LibraryTrack("1", "Midnight City", "M83", "Hurry Up"),
+            LibraryTrack("2", "Intro", "M83 & Zola Jesus", "Hurry Up"),
+            LibraryTrack("3", "Wait", "M83", "Hurry Up"),
+        )
+
+        assertEquals(listOf("1", "2", "3"), filterAlbumDetailTracks(tracks, "   ").map { it.id })
+        assertEquals(listOf("1"), filterAlbumDetailTracks(tracks, "midnight").map { it.id })
+        assertEquals(listOf("2"), filterAlbumDetailTracks(tracks, "ZOLA").map { it.id })
+        assertEquals(emptyList<String>(), filterAlbumDetailTracks(tracks, "missing").map { it.id })
+    }
 }

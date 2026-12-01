@@ -15,6 +15,7 @@ import kotlinx.serialization.json.jsonPrimitive
  *  Library & Sync domain models, JSON protocol, mappers, and mutation types
  * ============================================================================ */
 
+@kotlinx.serialization.Serializable
 data class LibraryTrack(
     val id: String = "",
     val title: String = "",

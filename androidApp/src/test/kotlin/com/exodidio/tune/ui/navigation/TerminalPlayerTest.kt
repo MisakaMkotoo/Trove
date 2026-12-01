@@ -2,6 +2,7 @@ package com.exodidio.tune.ui.navigation
 
 import com.exodidio.tune.player.RepeatMode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -54,5 +55,15 @@ class TerminalPlayerTest {
         assertEquals(TerminalCommand.ListTracks("bach"), parseTerminalCommand("ls bach"))
         assertEquals(TerminalCommand.Exit, parseTerminalCommand("exit"))
         assertTrue(parseTerminalCommand("foobar") is TerminalCommand.Unknown)
+    }
+
+    @Test
+    fun `terminal track selection uses queue select only for active queue entries and resolves play context cleanly`() {
+        assertTrue(shouldUseQueueSelectForTerminalTrack("b", fromQueueListing = true, activeQueueTrackIds = listOf("a", "b")))
+        assertFalse(shouldUseQueueSelectForTerminalTrack("c", fromQueueListing = true, activeQueueTrackIds = listOf("a", "b")))
+        assertFalse(shouldUseQueueSelectForTerminalTrack("b", fromQueueListing = false, activeQueueTrackIds = listOf("a", "b")))
+
+        assertEquals(listOf("x", "y", "z") to 1, resolveTerminalPlayRequest("y", listOf("x", "y", "y", "z")))
+        assertEquals(listOf("missing") to 0, resolveTerminalPlayRequest("missing", listOf("x", "y")))
     }
 }

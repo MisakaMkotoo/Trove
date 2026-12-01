@@ -4,7 +4,6 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -30,6 +29,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -49,7 +49,7 @@ import com.exodidio.tune.ui.components.LocalReduceMotion
 import com.exodidio.tune.ui.components.MaterialSymbols
 import com.exodidio.tune.ui.components.MultiSelectActionBar
 import com.exodidio.tune.ui.components.MultiSelectCheckBadge
-import com.exodidio.tune.ui.components.MultiSelectSelectionHeader
+import com.exodidio.tune.ui.components.ProvideBatchPageTopBar
 import com.exodidio.tune.ui.components.TrackContextArtist
 import com.exodidio.tune.ui.components.TrackContextBottomSheetRequest
 import com.exodidio.tune.ui.components.TrackContextMenu
@@ -81,8 +81,9 @@ internal fun LibraryTracksContent(
     val colors = LocalTuneColors.current
     val context = LocalContext.current
     var contextTrack by remember { mutableStateOf<LibraryTrack?>(null) }
-    var multiSelectMode by remember { mutableStateOf(false) }
-    var selectedTrackIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val pageStateViewModel: LibraryTracksPageStateViewModel = viewModel(key = "library-tracks-page-state")
+    var multiSelectMode by pageStateViewModel.multiSelectMode
+    var selectedTrackIds by pageStateViewModel.selectedTrackIds
     BackHandler(enabled = multiSelectMode) {
         multiSelectMode = false
         selectedTrackIds = emptySet()
@@ -97,11 +98,24 @@ internal fun LibraryTracksContent(
     val listHazeState = if (batchHost == null && hazeState != null) rememberHazeState() else null
     val latestTracks by rememberUpdatedState(uiState.tracks)
     val latestOnBottomSheet by rememberUpdatedState(onTrackContextBottomSheet)
-    val batchTopExtra by animateDpAsState(
-        targetValue = if (multiSelectMode) 60.dp else 0.dp,
-        animationSpec = tween(260, easing = FastOutSlowInEasing),
-        label = "tracks-batch-top-padding",
-    )
+    if (multiSelectMode) {
+        ProvideBatchPageTopBar(
+            selectedCount = selectedTrackIds.size,
+            allSelected = uiState.tracks.isNotEmpty() && selectedTrackIds.size == uiState.tracks.size,
+            onToggleSelectAll = {
+                val tracks = latestTracks
+                selectedTrackIds = if (selectedTrackIds.size == tracks.size) {
+                    emptySet()
+                } else {
+                    tracks.map { it.id }.toSet()
+                }
+            },
+            onExit = {
+                multiSelectMode = false
+                selectedTrackIds = emptySet()
+            },
+        )
+    }
     if (batchHost != null) {
         DisposableEffect(batchHost, batchId) {
             onDispose { batchHost.dismiss(batchId) }
@@ -110,25 +124,7 @@ internal fun LibraryTracksContent(
             if (multiSelectMode) {
                 batchHost.show(
                     id = batchId,
-                    topContent = {
-                        val tracks = latestTracks
-                        val currentSelected = selectedTrackIds
-                        MultiSelectSelectionHeader(
-                            selectedCount = currentSelected.size,
-                            allSelected = tracks.isNotEmpty() && currentSelected.size == tracks.size,
-                            onToggleSelectAll = {
-                                selectedTrackIds = if (currentSelected.size == tracks.size) {
-                                    emptySet()
-                                } else {
-                                    tracks.map { it.id }.toSet()
-                                }
-                            },
-                            onExit = {
-                                multiSelectMode = false
-                                selectedTrackIds = emptySet()
-                            },
-                        )
-                    },
+                    topContent = null,
                     bottomContent = {
                         val currentSelected = selectedTrackIds
                         val selectedTracks = latestTracks.filter { it.id in currentSelected }
@@ -167,10 +163,9 @@ internal fun LibraryTracksContent(
             }
         }
     }
-    val allTrackIds = remember(uiState.tracks) { uiState.tracks.map { it.id } }
-    val listPadding = remember(contentPadding, batchTopExtra, batchHost, multiSelectMode) {
+    val listPadding = remember(contentPadding, batchHost, multiSelectMode) {
         PaddingValues(
-            top = contentPadding.calculateTopPadding() + batchTopExtra,
+            top = contentPadding.calculateTopPadding(),
             bottom = contentPadding.calculateBottomPadding() + if (batchHost == null && multiSelectMode) 84.dp else 0.dp,
             start = 0.dp,
             end = 0.dp,
@@ -187,6 +182,7 @@ internal fun LibraryTracksContent(
             modifier = Modifier.fillMaxSize(),
             listHazeState = listHazeState,
             dividerTestTag = "track-row-divider",
+            headerTitle = stringResource(R.string.library_tracks),
             filterKey = "tracks",
             filterActive = uiState.filterQuery.isNotBlank(),
             filterContent = {
@@ -307,21 +303,6 @@ internal fun LibraryTracksContent(
             }
         }
         if (batchHost == null && multiSelectMode) {
-            MultiSelectSelectionHeader(
-                selectedCount = selectedTrackIds.size,
-                allSelected = allTrackIds.isNotEmpty() && selectedTrackIds.size == allTrackIds.size,
-                onToggleSelectAll = {
-                    selectedTrackIds = if (selectedTrackIds.size == allTrackIds.size) emptySet() else allTrackIds.toSet()
-                },
-                onExit = {
-                    multiSelectMode = false
-                    selectedTrackIds = emptySet()
-                },
-                hazeState = listHazeState,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(start = 16.dp, top = contentPadding.calculateTopPadding() + 4.dp, end = 16.dp),
-            )
             val selectedTracks = remember(selectedTrackIds, uiState.tracks) {
                 uiState.tracks.filter { it.id in selectedTrackIds }
             }

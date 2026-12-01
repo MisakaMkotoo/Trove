@@ -36,6 +36,7 @@ private val FunRadioCrosstalkKey = booleanPreferencesKey("fun_radio_crosstalk")
 private val FunVinylRingWearKey = booleanPreferencesKey("fun_vinyl_ring_wear")
 private val FunGyroSheenKnobDetentKey = booleanPreferencesKey("fun_gyro_sheen_knob_detent")
 private val FunLyricsGravityKey = booleanPreferencesKey("fun_lyrics_gravity")
+private val FunCardInspectKey = booleanPreferencesKey("fun_card_inspect")
 
 enum class MediaNotificationStyle(val storageValue: String, val labelRes: Int) {
     Default("default", com.exodidio.tune.R.string.media_notification_style_default),
@@ -80,6 +81,7 @@ internal data class FunFeaturesSettings(
     val vinylRingWear: Boolean = false,
     val gyroSheenAndKnobDetent: Boolean = false,
     val lyricsGravity: Boolean = false,
+    val cardInspectPreview: Boolean = false,
 )
 
 /** Persistent playback options, deliberately separate from the resumable queue session. */
@@ -189,6 +191,7 @@ internal class PlaybackPreferences(private val context: Context) {
             vinylRingWear = preferences[FunVinylRingWearKey] ?: false,
             gyroSheenAndKnobDetent = preferences[FunGyroSheenKnobDetentKey] ?: false,
             lyricsGravity = preferences[FunLyricsGravityKey] ?: false,
+            cardInspectPreview = preferences[FunCardInspectKey] ?: false,
         )
     }
 
@@ -199,6 +202,7 @@ internal class PlaybackPreferences(private val context: Context) {
             preferences[FunVinylRingWearKey] = settings.vinylRingWear
             preferences[FunGyroSheenKnobDetentKey] = settings.gyroSheenAndKnobDetent
             preferences[FunLyricsGravityKey] = settings.lyricsGravity
+            preferences[FunCardInspectKey] = settings.cardInspectPreview
         }
     }
 

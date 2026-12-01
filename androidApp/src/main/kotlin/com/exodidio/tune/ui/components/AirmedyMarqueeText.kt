@@ -1,16 +1,14 @@
 package com.exodidio.tune.ui.components
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.keyframes
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -24,9 +22,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
-internal fun shouldAnimateMarquee(travelPx: Int, reduceMotion: Boolean): Boolean =
-    !reduceMotion && travelPx > 0
+internal fun shouldAnimateMarquee(travelPx: Int, reduceMotion: Boolean, enabled: Boolean = true): Boolean =
+    enabled && !reduceMotion && travelPx > 0
 
 /** A single-line marquee that travels to the end of overflowing text and reverses direction. */
 @Composable
@@ -35,6 +34,7 @@ fun TuneMarqueeText(
     color: Color,
     style: TextStyle,
     modifier: Modifier = Modifier,
+    animated: Boolean = true,
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxWidth().clipToBounds()) {
         val density = LocalDensity.current
@@ -62,7 +62,7 @@ fun TuneMarqueeText(
         val moveBackMs = (totalDurationMs * 0.85f).roundToInt()
 
         val reduceMotion = LocalReduceMotion.current
-        if (!shouldAnimateMarquee(travelDistancePx, reduceMotion)) {
+        if (!shouldAnimateMarquee(travelDistancePx, reduceMotion, animated)) {
             Text(
                 text = text,
                 modifier = Modifier.wrapContentWidth(align = Alignment.Start, unbounded = true),
@@ -73,28 +73,31 @@ fun TuneMarqueeText(
                 overflow = TextOverflow.Ellipsis,
             )
         } else {
-            val transition = rememberInfiniteTransition(label = "tune-marquee")
-            val translationX by transition.animateFloat(
-                initialValue = 0f,
-                targetValue = targetOffset,
-                animationSpec = infiniteRepeatable(
-                    animation = keyframes {
-                        durationMillis = totalDurationMs
-                        0f at 0 using FastOutSlowInEasing
-                        0f at pauseStartMs using FastOutSlowInEasing
-                        targetOffset at moveEndMs using FastOutSlowInEasing
-                        targetOffset at pauseEndMs using FastOutSlowInEasing
-                        0f at moveBackMs using FastOutSlowInEasing
-                        0f at totalDurationMs
-                    },
-                    repeatMode = RepeatMode.Restart,
-                ),
-                label = "tune-marquee-translation",
-            )
+            // 只滚一轮展示完整文字后停住：无限跑马灯会让所在页面永远逐帧重绘。
+            val offset = remember { Animatable(0f) }
+            LaunchedEffect(text, targetOffset, reduceMotion) {
+                offset.snapTo(0f)
+                delay(pauseStartMs.toLong())
+                offset.animateTo(
+                    targetValue = targetOffset,
+                    animationSpec = tween(
+                        durationMillis = (moveEndMs - pauseStartMs).coerceAtLeast(1),
+                        easing = FastOutSlowInEasing,
+                    ),
+                )
+                delay((pauseEndMs - moveEndMs).coerceAtLeast(0).toLong())
+                offset.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(
+                        durationMillis = (moveBackMs - pauseEndMs).coerceAtLeast(1),
+                        easing = FastOutSlowInEasing,
+                    ),
+                )
+            }
             Text(
                 text = text,
                 modifier = Modifier.wrapContentWidth(align = Alignment.Start, unbounded = true)
-                    .graphicsLayer { this.translationX = translationX },
+                    .graphicsLayer { this.translationX = offset.value },
                 color = color,
                 style = style,
                 maxLines = 1,

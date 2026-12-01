@@ -59,6 +59,7 @@ internal fun LibraryGenresContent(
         contentPadding = listPadding,
         modifier = modifier,
         dividerTestTag = "genre-row-divider",
+        headerTitle = stringResource(R.string.library_genres),
         filterKey = "genres",
         filterActive = uiState.filterQuery.isNotBlank(),
         filterContent = {

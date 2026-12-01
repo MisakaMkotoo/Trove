@@ -31,6 +31,24 @@ import okhttp3.Request
  * POST 表单 + 浏览器 UA/Referer，可选携带登录 Cookie。
  * 所有网络与磁盘操作都在 IO 线程执行，并设置连接/读取超时。
  */
+private val CoverSizeParamRegex = Regex("[?&]param=\\d+y\\d+")
+
+/** 把网易云封面 URL 统一下调到指定尺寸（替换已有的 ?param=WxH），避免各接口给的缩略尺寸不一致。 */
+internal fun tuneNeteaseCoverUrl(url: String, sizePx: Int): String {
+    if (!url.startsWith("http", ignoreCase = true)) return url
+    // playlist/list 等接口会带 imageView 处理链，最后一级常是 thumbnail=140y140；
+    // 直接追加 param 会被它覆盖成缩略图，必须先清掉整段 imageView 查询。
+    if (url.contains("imageView=")) {
+        return "${url.substringBefore('?')}?param=${sizePx}y$sizePx"
+    }
+    if (CoverSizeParamRegex.containsMatchIn(url)) {
+        return CoverSizeParamRegex.replace(url, "param=${sizePx}y$sizePx")
+    }
+    if (url.contains("param=")) return url
+    val separator = if (url.contains('?')) '&' else '?'
+    return "$url${separator}param=${sizePx}y$sizePx"
+}
+
 internal object NeteaseClient {
     internal const val PrivateRadarPlaylistId = "3136952023"
 
@@ -45,6 +63,16 @@ internal object NeteaseClient {
         return patterns.firstNotNullOfOrNull { it.find(text)?.groupValues?.getOrNull(1) }
     }
 
+    internal fun ensureSessionOk(root: JsonObject) {
+        val code = root.stringOrNull("code")?.toIntOrNull()
+        if (NeteaseWireTransport.isLoginRequiredCode(code)) {
+            val msg = root.stringOrNull("message")?.takeIf(String::isNotBlank)
+                ?: root.stringOrNull("msg")?.takeIf(String::isNotBlank)
+                ?: "登录已失效，请重新登录网易云"
+            throw NeteaseWriteException.LoginRequired(msg)
+        }
+    }
+
     suspend fun fetchPlaylist(playlistId: String, cookie: String?): Result<NeteasePlaylistPayload> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -53,6 +81,7 @@ internal object NeteaseClient {
                     mapOf("id" to playlistId, "n" to "100000", "s" to "0"),
                     cookie,
                 )
+                ensureSessionOk(root)
                 val playlist = root["playlist"]?.jsonObject ?: error("歌单不存在或无法访问")
                 val id = playlist.string("id").ifBlank { playlistId }
                 val name = playlist.string("name").ifBlank { "网易云歌单" }
@@ -192,7 +221,7 @@ internal object NeteaseClient {
                         retry = false,
                     )
                     val code = root.stringOrNull("code")?.toIntOrNull()
-                    if (code == 301 || code == 302) {
+                    if (NeteaseWireTransport.isLoginRequiredCode(code)) {
                         return@runCatching NeteaseStream.LoginRequired
                     }
                     val data = root["data"]?.jsonArrayOrNull()?.firstOrNull()?.jsonObjectOrNull()
@@ -255,8 +284,10 @@ internal object NeteaseClient {
     suspend fun fetchDailyRecommend(cookie: String?, afresh: Boolean = false): Result<NeteasePlaylistPayload> =
         withContext(Dispatchers.IO) {
             runCatching {
+                if (cookie.isNullOrBlank()) throw NeteaseWriteException.LoginRequired("需要登录网易云")
                 val form = if (afresh) mapOf("afresh" to "true") else mapOf("afresh" to "false")
                 val root = NeteaseWireTransport.requestWeapi("/api/v3/discovery/recommend/songs", form, cookie)
+                ensureSessionOk(root)
                 val songs = root["data"]?.jsonObjectOrNull()?.get("dailySongs")?.jsonArrayOrNull().orEmpty()
                 val entries = songs.mapNotNull { element ->
                     parseNeteaseTrack(element.jsonObjectOrNull() ?: return@mapNotNull null, "")
@@ -270,7 +301,7 @@ internal object NeteaseClient {
     suspend fun fetchRadar(cookie: String?): Result<NeteasePlaylistPayload> =
         withContext(Dispatchers.IO) {
             runCatching {
-                if (cookie.isNullOrBlank()) error("私人雷达需要登录网易云")
+                if (cookie.isNullOrBlank()) throw NeteaseWriteException.LoginRequired("私人雷达需要登录网易云")
                 val playlist = fetchPlaylist(PrivateRadarPlaylistId, cookie).getOrThrow()
                 Log.d("NeteaseClient", "radar fixed id entries=${playlist.entries.size}")
                 if (playlist.entries.isEmpty()) error("私人雷达返回为空")
@@ -516,27 +547,42 @@ internal object NeteaseClient {
         val isEmailLogin: Boolean get() = loginName.contains("@")
     }
 
+    internal fun parseAccountInfoResponse(root: JsonObject): AccountInfo {
+        ensureSessionOk(root)
+        val code = root.stringOrNull("code")?.toIntOrNull()
+        if (code != null && code != 200) {
+            val msg = root.stringOrNull("message")?.takeIf(String::isNotBlank)
+                ?: root.stringOrNull("msg")?.takeIf(String::isNotBlank)
+                ?: "获取网易云账号失败（$code）"
+            throw NeteaseWriteException.ServerError(code, msg)
+        }
+        val account = root["account"]?.jsonObjectOrNull()
+        val profile = root["profile"]?.jsonObjectOrNull()
+        val uid = account?.string("id")?.takeIf(String::isNotBlank)
+            ?: profile?.string("userId")?.takeIf(String::isNotBlank)
+        if (account == null || uid == null) {
+            throw NeteaseWriteException.LoginRequired("登录已失效，请重新登录网易云")
+        }
+        return AccountInfo(
+            nickname = profile?.string("nickname").orEmpty().ifBlank { "网易云用户" },
+            uid = uid,
+            loginName = account.string("userName"),
+            createdAtMillis = account.stringOrNull("createTime")?.toLongOrNull() ?: 0L,
+            avatarUrl = profile?.string("avatarUrl").orEmpty(),
+            signature = profile?.string("signature").orEmpty(),
+            gender = profile?.stringOrNull("gender")?.toIntOrNull() ?: 0,
+        )
+    }
+
     suspend fun fetchAccountInfo(cookie: String?): Result<AccountInfo> =
         withContext(Dispatchers.IO) {
             runCatching {
-                if (cookie.isNullOrBlank()) error("需要登录网易云")
+                if (cookie.isNullOrBlank()) throw NeteaseWriteException.LoginRequired("需要登录网易云")
                 val root = NeteaseWireTransport.requestWeapi("/api/nuser/account/get", emptyMap(), cookie)
-                val account = root["account"]?.jsonObjectOrNull() ?: error("无法获取网易云账号")
-                val profile = root["profile"]?.jsonObjectOrNull()
-                val uid = account.string("id").ifBlank { profile?.string("userId").orEmpty() }
-                if (uid.isBlank()) error("无法获取网易云账号")
-                AccountInfo(
-                    nickname = profile?.string("nickname").orEmpty().ifBlank { "网易云用户" },
-                    uid = uid,
-                    loginName = account.string("userName"),
-                    createdAtMillis = account.stringOrNull("createTime")?.toLongOrNull() ?: 0L,
-                    avatarUrl = profile?.string("avatarUrl").orEmpty(),
-                    signature = profile?.string("signature").orEmpty(),
-                    gender = profile?.stringOrNull("gender")?.toIntOrNull() ?: 0,
-                ).also { info ->
+                parseAccountInfoResponse(root).also { info ->
                     Log.d("NeteaseClient", "account uid=${info.uid} created=${info.createdAtMillis}")
                 }
-            }
+            }.onFailure { if (it is CancellationException) throw it }
         }
 
     internal data class UserPlaylistInfo(
@@ -555,12 +601,13 @@ internal object NeteaseClient {
     suspend fun fetchUserPlaylists(uid: String, cookie: String?): Result<List<UserPlaylistInfo>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                if (cookie.isNullOrBlank()) error("需要登录网易云")
+                if (cookie.isNullOrBlank()) throw NeteaseWriteException.LoginRequired("需要登录网易云")
                 val root = NeteaseWireTransport.requestWeapi(
                     "/api/user/playlist",
                     mapOf("uid" to uid, "offset" to "0", "limit" to "1000"),
                     cookie,
                 )
+                ensureSessionOk(root)
                 val list = root["playlist"]?.jsonArrayOrNull().orEmpty().mapNotNull { element ->
                     val obj = element.jsonObjectOrNull() ?: return@mapNotNull null
                     val id = obj.string("id").ifBlank { return@mapNotNull null }
@@ -579,7 +626,7 @@ internal object NeteaseClient {
                 }
                 Log.d("NeteaseClient", "user playlists uid=$uid playlists=${list.size}")
                 list
-            }
+            }.onFailure { if (it is CancellationException) throw it }
         }
 
     internal data class SubscribedArtist(
@@ -592,12 +639,13 @@ internal object NeteaseClient {
     suspend fun fetchSubscribedArtists(cookie: String?, limit: Int = 200): Result<List<SubscribedArtist>> =
         withContext(Dispatchers.IO) {
             runCatching {
-                if (cookie.isNullOrBlank()) error("需要登录网易云")
+                if (cookie.isNullOrBlank()) throw NeteaseWriteException.LoginRequired("需要登录网易云")
                 val root = NeteaseWireTransport.requestWeapi(
                     "/api/artist/sublist",
                     mapOf("limit" to "$limit", "offset" to "0", "total" to "true"),
                     cookie,
                 )
+                ensureSessionOk(root)
                 val list = root["data"]?.jsonArrayOrNull().orEmpty().mapNotNull { element ->
                     val obj = element.jsonObjectOrNull() ?: return@mapNotNull null
                     val id = obj.string("id").ifBlank { return@mapNotNull null }
@@ -1238,7 +1286,8 @@ internal object NeteaseClient {
             NeteasePlaylistPayload(
                 id = id,
                 name = name,
-                coverUrl = obj.string("coverImgUrl").ifBlank { obj.string("picUrl") },
+                // 列表接口返回的是 200px 缩略图；统一提升到 600px，避免切分类后封面模糊。
+                coverUrl = tuneNeteaseCoverUrl(obj.string("coverImgUrl").ifBlank { obj.string("picUrl") }, 600),
                 entries = emptyList(),
                 description = obj.string("description").ifBlank { creator },
                 remoteTrackCount = obj.stringOrNull("trackCount")?.toIntOrNull() ?: 0,
@@ -1257,7 +1306,7 @@ internal object NeteaseClient {
             NeteasePlaylistPayload(
                 id = id,
                 name = name,
-                coverUrl = obj.string("coverImgUrl").ifBlank { obj.string("picUrl") },
+                coverUrl = tuneNeteaseCoverUrl(obj.string("coverImgUrl").ifBlank { obj.string("picUrl") }, 600),
                 entries = emptyList(),
                 description = obj.string("copywriter").ifBlank { obj.string("description") },
                 remoteTrackCount = obj.stringOrNull("trackCount")?.toIntOrNull() ?: 0,
@@ -1351,18 +1400,17 @@ internal object NeteaseClient {
     suspend fun fetchLikedPlaylistSummary(cookie: String?): Result<LikedPlaylistSummary?> =
         withContext(Dispatchers.IO) {
             runCatching {
-                if (cookie.isNullOrBlank()) error("需要登录网易云")
+                if (cookie.isNullOrBlank()) throw NeteaseWriteException.LoginRequired("需要登录网易云")
                 // 账号与歌单接口都要走 weapi；原生接口会返回 -460/空账号。
                 val account = NeteaseWireTransport.requestWeapi("/api/nuser/account/get", emptyMap(), cookie)
-                val uid = account["account"]?.jsonObjectOrNull()?.get("id")?.jsonPrimitive?.contentOrNull
-                    ?: account["profile"]?.jsonObjectOrNull()?.get("userId")?.jsonPrimitive?.contentOrNull
+                val uid = parseAccountInfoResponse(account).uid
                 Log.d("NeteaseClient", "hb account uid=$uid")
-                if (uid.isNullOrBlank()) error("无法获取网易云账号")
                 val root = NeteaseWireTransport.requestWeapi(
                     "/api/user/playlist",
                     mapOf("uid" to uid, "offset" to "0", "limit" to "1000", "includeVideo" to "true"),
                     cookie,
                 )
+                ensureSessionOk(root)
                 val playlists = root["playlist"]?.jsonArrayOrNull().orEmpty().mapNotNull { it.jsonObjectOrNull() }
                 Log.d("NeteaseClient", "hb playlists=${playlists.size}")
                 // 只认 specialType=5；“第一个数字 ID”会选中私人雷达等接口不支持的特殊歌单。
@@ -1465,6 +1513,7 @@ internal object NeteaseClient {
                     mapOf("refresh" to "false"),
                     cookie,
                 )
+                ensureSessionOk(root)
                 val blocks = root["data"]?.jsonObjectOrNull()?.get("blocks")?.jsonArrayOrNull().orEmpty()
                     .mapNotNull { it.jsonObjectOrNull() }
                 if (blocks.isEmpty()) {
@@ -1491,6 +1540,7 @@ internal object NeteaseClient {
                     mapOf("afresh" to if (afresh) "true" else "false"),
                     cookie,
                 )
+                ensureSessionOk(root)
                 val songs = root["data"]?.jsonObjectOrNull()?.get("dailySongs")?.jsonArrayOrNull().orEmpty()
                     .mapNotNull { element -> element.jsonObjectOrNull()?.let { parseNeteaseTrack(it, "") } }
                     .distinctBy { it.songId }
@@ -1525,6 +1575,7 @@ internal object NeteaseClient {
         withContext(Dispatchers.IO) {
             runCatching {
                 val root = NeteaseWireTransport.requestWeapi("/api/v1/discovery/recommend/resource", emptyMap(), cookie)
+                ensureSessionOk(root)
                 val items = root["recommend"]?.jsonArrayOrNull().orEmpty()
                 if (items.isEmpty()) {
                     error("推荐歌单为空（code=${root.string("code")}，需要登录网易云）")

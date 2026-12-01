@@ -1,4 +1,4 @@
-Tune is an Apple Music-inspired local music player for Android.
+Trove is an Apple Music-inspired local music player for Android.
 It plays the music stored on your device. There is no account, no
 streaming service, no sync, and no advertising or analytics.
 

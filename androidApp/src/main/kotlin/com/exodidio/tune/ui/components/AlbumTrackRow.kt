@@ -4,6 +4,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -30,6 +31,7 @@ fun AlbumTrackRow(
     onClick: (() -> Unit)? = null,
     onMoreClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
+    trailingContent: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val colors = LocalTuneColors.current
     Row(
@@ -69,7 +71,7 @@ fun AlbumTrackRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        IconButton(onClick = { onMoreClick?.invoke() }, modifier = Modifier.padding(0.dp)) {
+        trailingContent?.invoke(this) ?: IconButton(onClick = { onMoreClick?.invoke() }, modifier = Modifier.padding(0.dp)) {
             MaterialSymbol(
                 MaterialSymbols.MoreVert,
                 stringResource(R.string.album_track_row_more_options),

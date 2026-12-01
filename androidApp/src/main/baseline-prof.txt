@@ -1,0 +1,4 @@
+HSPLcom/exodidio/tune/**->**(**)**
+HSPLcom/kyant/**->**(**)**
+HSPLkotlinx/serialization/**->**(**)**
+HSPLkotlinx/coroutines/**->**(**)**

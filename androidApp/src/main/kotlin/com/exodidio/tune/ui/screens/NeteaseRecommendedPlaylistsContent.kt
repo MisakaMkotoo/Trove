@@ -2,6 +2,8 @@ package com.exodidio.tune.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,12 +28,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -43,7 +47,12 @@ import com.exodidio.tune.netease.DiscoverPlaylist
 import com.exodidio.tune.netease.NeteaseRepository
 import com.exodidio.tune.ui.components.MaterialSymbol
 import com.exodidio.tune.ui.components.MaterialSymbols
+import com.exodidio.tune.ui.components.prewarmPlaylistDetails
+import com.exodidio.tune.ui.components.ReportLazyListHeaderScroll
 import com.exodidio.tune.ui.components.TuneRemoteImage
+import com.exodidio.tune.ui.components.TuneScrollablePageTitle
+import com.exodidio.tune.ui.navigation.ZoomCornerSpec
+import com.exodidio.tune.ui.navigation.zoomSharedContainer
 import com.exodidio.tune.ui.theme.LocalTuneColors
 
 /** “更多推荐歌单”二级页：合并每日推荐歌单与精选推荐歌单。 */
@@ -59,6 +68,12 @@ internal fun NeteaseRecommendedPlaylistsContent(
     val state by NeteaseRepository.recommendedPlaylists.collectAsStateWithLifecycle()
     val loggedIn by NeteaseRepository.loggedIn.collectAsStateWithLifecycle()
     var contextPlaylistId by remember { mutableStateOf<String?>(null) }
+    var titleHeightPx by remember { mutableIntStateOf(0) }
+    ReportLazyListHeaderScroll(
+        listState = listState,
+        titleHeightPx = { titleHeightPx },
+        hasTitle = true,
+    )
 
     LaunchedEffect(loggedIn) {
         NeteaseRepository.loadRecommendedPlaylistsPage()
@@ -77,14 +92,21 @@ internal fun NeteaseRecommendedPlaylistsContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                    .padding(start = 24.dp, end = 16.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    text = stringResource(R.string.netease_recommended_playlists_title),
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                    color = colors.textMain,
+                TuneScrollablePageTitle(
+                    title = stringResource(R.string.netease_recommended_playlists_title),
+                    scrollOffsetPx = {
+                        if (listState.firstVisibleItemIndex == 0) {
+                            listState.firstVisibleItemScrollOffset.toFloat()
+                        } else {
+                            Float.MAX_VALUE
+                        }
+                    },
+                    onHeightPxChanged = { titleHeightPx = it },
+                    modifier = Modifier.weight(1f),
                 )
                 if (state.loading) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
@@ -126,11 +148,26 @@ internal fun NeteaseRecommendedPlaylistsContent(
                     expanded = contextPlaylistId == playlist.id,
                     onDismiss = { if (contextPlaylistId == playlist.id) contextPlaylistId = null },
                 ) {
+                    val interactionSource = remember { MutableInteractionSource() }
+                    val context = LocalContext.current
+                    LaunchedEffect(interactionSource, playlist.id) {
+                        interactionSource.interactions.collect { interaction ->
+                            if (interaction is PressInteraction.Press) {
+                                prewarmPlaylistDetails(context, playlist.id)
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .zoomSharedContainer("playlist:${playlist.id}")
                             .combinedClickable(
-                                onClick = { onOpenPlaylist(playlist) },
+                                interactionSource = interactionSource,
+                                onClick = {
+                                    // 整行展开：行本身无圆角，落入圆角渐变的终点为 0。
+                                    ZoomCornerSpec.endCornerDp = 0.dp
+                                    onOpenPlaylist(playlist)
+                                },
                                 onLongClick = { contextPlaylistId = playlist.id },
                             )
                             .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),

@@ -59,6 +59,7 @@ internal fun LibraryComposersContent(
         contentPadding = listPadding,
         modifier = modifier,
         dividerTestTag = "composer-row-divider",
+        headerTitle = stringResource(R.string.library_composers),
         filterKey = "composers",
         filterActive = uiState.filterQuery.isNotBlank(),
         filterContent = {

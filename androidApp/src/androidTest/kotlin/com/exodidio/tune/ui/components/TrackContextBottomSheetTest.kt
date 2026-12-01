@@ -32,7 +32,7 @@ class TrackContextBottomSheetTest {
                     request = TrackContextBottomSheetRequest.Playlist(listOf("track-1")),
                     onDismiss = {},
                     onArtistSelected = {},
-                    playlists = listOf(LibraryPlaylist("playlist-1", "Road trip", emptyList(), "{}")),
+                    playlists = listOf(LibraryPlaylist(id = "playlist-1", name = "Road trip", trackIds = emptyList(), metadataJson = "{}")),
                     onPlaylistMembershipChange = { id, ids, add -> change = Triple(id, ids, add) },
                 )
             }
@@ -52,7 +52,7 @@ class TrackContextBottomSheetTest {
                     request = TrackContextBottomSheetRequest.Playlist(listOf("track-1", "track-2")),
                     onDismiss = {},
                     onArtistSelected = {},
-                    playlists = listOf(LibraryPlaylist("playlist-1", "Road trip", listOf("track-1"), "{}")),
+                    playlists = listOf(LibraryPlaylist(id = "playlist-1", name = "Road trip", trackIds = listOf("track-1"), metadataJson = "{}")),
                     onPlaylistMembershipChange = { id, ids, add -> change = Triple(id, ids, add) },
                 )
             }

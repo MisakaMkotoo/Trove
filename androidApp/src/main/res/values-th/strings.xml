@@ -58,7 +58,7 @@
     <string name="insight_genre_description">แผนภูมิเวลาการฟังตามแนวเพลง</string>
     <string name="insight_outcomes_description">แผนภูมิผลลัพธ์การเล่น</string>
     <string name="track_info_quality_unknown">ไม่ทราบ</string>
-    <string name="placeholder_settings">ปรับแต่งรูปลักษณ์ของ Tune</string>
+    <string name="placeholder_settings">ปรับแต่งรูปลักษณ์ของ Trove</string>
     <string name="appearance_title">รูปลักษณ์</string>
     <string name="appearance_theme_title">ธีม</string>
     <string name="appearance_reduce_transparency">ลดความโปร่งแสง</string>
@@ -117,7 +117,7 @@
     <string name="playlist_edit_title">แก้ไขเพลย์ลิสต์</string>
     <string name="playlist_delete">ลบเพลย์ลิสต์</string>
     <string name="playlist_delete_confirm_title">ลบเพลย์ลิสต์หรือไม่?</string>
-    <string name="playlist_delete_confirm_description">เพลย์ลิสต์นี้จะถูกลบออกจากเดสก์ท็อปของคุณในการซิงค์ครั้งถัดไป</string>
+    <string name="playlist_delete_confirm_description">ลบเพลย์ลิสต์ในเครื่องนี้หรือไม่? ไฟล์เสียงในอุปกรณ์ของคุณจะไม่ถูกลบ</string>
     <string name="playlist_name">ชื่อเพลย์ลิสต์</string>
     <string name="playlist_choose_artwork">เลือกภาพหน้าปกเพลย์ลิสต์</string>
     <string name="playlist_clear_artwork">ล้างภาพหน้าปกเพลย์ลิสต์</string>
@@ -139,7 +139,7 @@
     </plurals>
     <string name="library_recently_added">เพิ่มล่าสุด</string>
     <string name="library_empty_title">ยังไม่มีเพลง</string>
-    <string name="library_empty_description">สแกนเพลงในอุปกรณ์นี้จาก การตั้งค่า → ซิงก์เพลง</string>
+    <string name="library_empty_description">สแกนเพลงในอุปกรณ์นี้จาก การตั้งค่า → คลังเพลงและการสแกนในเครื่อง</string>
     <string name="cancel">ยกเลิก</string>
     <string name="settings_playback">การเล่น</string>
     <string name="playback_settings_title">การเล่น</string>
@@ -263,12 +263,12 @@
     <string name="track_info_file_size">ขนาดไฟล์</string>
     <string name="tracks_count">%1$d แทร็ก</string>
     <string name="tracks_empty_title">ไม่มีแทร็กในคลังเพลง</string>
-    <string name="tracks_empty_description">แทร็กที่ซิงค์จะปรากฏที่นี่เมื่อการซิงค์บนมือถือเสร็จสมบูรณ์</string>
+    <string name="tracks_empty_description">สแกนเพลงในเครื่องที่ การตั้งค่า → คลังเพลงและการสแกนในเครื่อง หรือเชื่อมต่อคลังเพลงจากคอมพิวเตอร์เพื่อดูแทร็กที่นี่</string>
     <string name="tracks_no_match_title">ไม่มีแทร็กที่ตรงกัน</string>
     <string name="artist_row_more_options">ตัวเลือกศิลปิน</string>
     <string name="artist_row_open">เปิดศิลปิน</string>
     <string name="artists_empty_title">ไม่มีศิลปินในคลังเพลง</string>
-    <string name="artists_empty_description">ศิลปินที่ซิงค์จะปรากฏที่นี่เมื่อการซิงค์บนมือถือเสร็จสมบูรณ์</string>
+    <string name="artists_empty_description">สแกนเพลงในเครื่องที่ การตั้งค่า → คลังเพลงและการสแกนในเครื่อง หรือเชื่อมต่อคลังเพลงจากคอมพิวเตอร์เพื่อดูศิลปินที่นี่</string>
     <string name="artists_no_match_title">ไม่มีศิลปินที่ตรงกัน</string>
     <string name="album_row_more_options">ตัวเลือกอัลบั้ม</string>
     <string name="album_display_options">ตัวเลือกการแสดงผลอัลบั้ม</string>
@@ -278,11 +278,11 @@
     <string name="album_row_open">เปิดอัลบั้ม</string>
     <string name="album_unknown_artist">ไม่ทราบศิลปิน</string>
     <string name="albums_empty_title">ไม่มีอัลบั้มในคลังเพลง</string>
-    <string name="albums_empty_description">อัลบั้มที่ซิงค์จะปรากฏที่นี่เมื่อการซิงค์บนมือถือเสร็จสมบูรณ์</string>
+    <string name="albums_empty_description">สแกนเพลงในเครื่องที่ การตั้งค่า → คลังเพลงและการสแกนในเครื่อง หรือเชื่อมต่อคลังเพลงจากคอมพิวเตอร์เพื่อดูอัลบั้มที่นี่</string>
     <string name="albums_no_match_title">ไม่มีอัลบั้มที่ตรงกัน</string>
     <string name="album_details_title">อัลบั้ม</string>
     <string name="album_details_empty_title">อัลบั้มไม่พร้อมใช้งาน</string>
-    <string name="album_details_empty_description">อัลบั้มนี้ไม่ได้อยู่ในคลังเพลงที่ซิงค์แล้ว</string>
+    <string name="album_details_empty_description">อัลบั้มนี้ไม่ได้อยู่ในคลังเพลงของคุณแล้ว</string>
     <string name="album_details_metadata">%1$s · %2$s</string>
     <string name="album_details_metadata_with_year">%1$d · %2$s · %3$s</string>
     <plurals name="album_details_track_count">
@@ -290,7 +290,7 @@
     </plurals>
     <string name="artist_details_title">ศิลปิน</string>
     <string name="artist_details_empty_title">ศิลปินไม่พร้อมใช้งาน</string>
-    <string name="artist_details_empty_description">ศิลปินนี้ไม่ได้อยู่ในคลังเพลงที่ซิงค์แล้ว</string>
+    <string name="artist_details_empty_description">ศิลปินนี้ไม่ได้อยู่ในคลังเพลงของคุณแล้ว</string>
     <string name="artist_details_summary">%1$s · %2$s</string>
     <plurals name="artist_details_album_count">
         <item quantity="other">%d อัลบั้ม</item>
@@ -303,7 +303,7 @@
     <string name="genre_row_open">เปิดแนวเพลง</string>
     <string name="genre_details_title">แนวเพลง</string>
     <string name="genre_details_empty_title">แนวเพลงไม่พร้อมใช้งาน</string>
-    <string name="genre_details_empty_description">แนวเพลงนี้ไม่ได้อยู่ในคลังเพลงที่ซิงค์แล้ว</string>
+    <string name="genre_details_empty_description">แนวเพลงนี้ไม่ได้อยู่ในคลังเพลงของคุณแล้ว</string>
     <string name="genre_details_summary">%1$s · %2$s</string>
     <plurals name="genre_details_album_count">
         <item quantity="other">%d อัลบั้ม</item>
@@ -312,13 +312,13 @@
         <item quantity="other">%d เพลง</item>
     </plurals>
     <string name="genres_empty_title">ไม่มีแนวเพลงในคลังเพลง</string>
-    <string name="genres_empty_description">แนวเพลงที่ซิงค์จะปรากฏที่นี่เมื่อการซิงค์บนมือถือเสร็จสมบูรณ์</string>
+    <string name="genres_empty_description">สแกนเพลงในเครื่องที่ การตั้งค่า → คลังเพลงและการสแกนในเครื่อง หรือเชื่อมต่อคลังเพลงจากคอมพิวเตอร์เพื่อดูแนวเพลงที่นี่</string>
     <string name="genres_no_match_title">ไม่มีแนวเพลงที่ตรงกัน</string>
     <string name="composer_row_more_options">ตัวเลือกคีตกวี</string>
     <string name="composer_row_open">เปิดคีตกวี</string>
     <string name="composer_details_title">คีตกวี</string>
     <string name="composer_details_empty_title">คีตกวีไม่พร้อมใช้งาน</string>
-    <string name="composer_details_empty_description">คีตกวีนี้ไม่ได้อยู่ในคลังเพลงที่ซิงค์แล้ว</string>
+    <string name="composer_details_empty_description">คีตกวีนี้ไม่ได้อยู่ในคลังเพลงของคุณแล้ว</string>
     <string name="composer_details_summary">%1$s · %2$s</string>
     <plurals name="composer_details_album_count">
         <item quantity="other">%d อัลบั้ม</item>
@@ -327,7 +327,7 @@
         <item quantity="other">%d เพลง</item>
     </plurals>
     <string name="composers_empty_title">ไม่มีคีตกวีในคลังเพลง</string>
-    <string name="composers_empty_description">คีตกวีที่ซิงค์จะปรากฏที่นี่เมื่อการซิงค์บนมือถือเสร็จสมบูรณ์</string>
+    <string name="composers_empty_description">สแกนเพลงในเครื่องที่ การตั้งค่า → คลังเพลงและการสแกนในเครื่อง หรือเชื่อมต่อคลังเพลงจากคอมพิวเตอร์เพื่อดูคีตกวีที่นี่</string>
     <string name="composers_no_match_title">ไม่มีคีตกวีที่ตรงกัน</string>
     <string name="lyrics_title">เนื้อเพลง</string>
     <string name="lyrics_data_sources">แหล่งข้อมูล</string>

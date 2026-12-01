@@ -151,6 +151,20 @@ internal object NeteaseDownloadManager {
         _tasks.update { map -> map - songId }
     }
 
+    fun cancelForPlaylist(playlistId: String) {
+        val matchingIds = _tasks.value.values
+            .filter { it.playlistId == playlistId }
+            .map { it.songId }
+        matchingIds.forEach { songId ->
+            activeJobs.remove(songId)?.cancel()
+            activeDeferreds.remove(songId)?.complete(Result.failure(CancellationException("Cancelled")))
+        }
+        if (matchingIds.isNotEmpty()) {
+            val idSet = matchingIds.toSet()
+            _tasks.update { map -> map - idSet }
+        }
+    }
+
     fun retry(context: Context, songId: Long) {
         val failed = _tasks.value[songId] ?: return
         enqueue(context, failed.playlistId, failed.entry)

@@ -2,6 +2,9 @@ package com.exodidio.tune
 
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.background
@@ -13,16 +16,21 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -40,32 +48,61 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import java.time.LocalTime
+import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.launch
-import com.exodidio.tune.ui.components.TuneGlassIconButton
 import com.exodidio.tune.ui.components.TuneDialog
 import com.exodidio.tune.ui.components.TuneBottomSheet
 import com.exodidio.tune.ui.components.TunePillButtonVariant
-import com.exodidio.tune.ui.components.AnchoredPopupMenu
 import com.exodidio.tune.ui.components.AnchoredPopupMenuHost
+import com.exodidio.tune.ui.components.ContextActionMenu
+import com.exodidio.tune.ui.components.ContextActionMenuEntry
+import com.exodidio.tune.ui.components.MaterialSymbol
 import com.exodidio.tune.ui.components.MaterialSymbols
+import com.exodidio.tune.ui.components.tuneLiquidGlassBackground
 import com.exodidio.tune.ui.components.StackPageHeader
-import com.exodidio.tune.ui.components.LibrarySortHeaderButton
+import com.exodidio.tune.ui.components.TuneGlassBackButton
+import com.exodidio.tune.ui.components.LocalPageHeaderScrollController
+import com.exodidio.tune.ui.components.LocalPageTopBarHost
+import com.exodidio.tune.ui.components.PageHeaderScrollController
+import com.exodidio.tune.ui.components.PageTopBarHostState
+import com.exodidio.tune.ui.components.LibrarySortMenu
 import com.exodidio.tune.ui.components.LibrarySortOption
+import com.exodidio.tune.ui.components.HeaderActionEndPaddingDp
+import com.exodidio.tune.ui.components.HeaderActionTopPaddingDp
+import com.exodidio.tune.ui.components.TuneHeaderActionItem
+import com.exodidio.tune.ui.components.TuneHeaderPrimaryMenuSpec
+import com.exodidio.tune.ui.components.TuneTopBarActionCluster
+import com.exodidio.tune.ui.components.TuneTopBarActionsSpec
+import com.exodidio.tune.ui.components.hasNoActions
+import com.exodidio.tune.ui.components.headerClusterReservedWidthDp
 import com.exodidio.tune.ui.navigation.AppDestinationContent
+import com.exodidio.tune.ui.navigation.LocalPageEntryOwners
+import com.exodidio.tune.ui.navigation.PageEntryOwners
 import com.exodidio.tune.ui.navigation.CompactNavigationHeight
 import com.exodidio.tune.ui.navigation.ContentScrollDirection
 import com.exodidio.tune.ui.navigation.FloatingNavigationContentGap
@@ -94,6 +131,7 @@ import com.exodidio.tune.ui.components.TrackContextBottomSheetRequest
 import com.exodidio.tune.ui.theme.TuneTheme
 import com.exodidio.tune.ui.theme.LocalTuneColors
 import com.exodidio.tune.ui.theme.TuneColors
+import com.exodidio.tune.ui.theme.adaptiveTuneColors
 import com.exodidio.tune.ui.theme.rememberAnimatedTuneColors
 import android.app.ActivityManager
 import android.content.Context
@@ -127,47 +165,28 @@ internal fun homeGreetingTitleRes(hour: Int): Int = when (hour) {
     else -> R.string.home_greeting_night
 }
 
-/** 歌单页整页取封面平均色时，文字/图标按背景明暗在黑白之间切换。 */
-private fun adaptiveTuneColors(base: TuneColors, tint: Color?): TuneColors {
-    if (tint == null) return base
-    val background = tint.copy(alpha = 1f)
-    val dark = background.luminance() < 0.5f
-    val on = if (dark) Color.White else Color.Black
-    return base.copy(
-        background = background,
-        card = background,
-        glass = on.copy(alpha = 0.10f),
-        glassOpaque = background,
-        glassElevated = on.copy(alpha = 0.14f),
-        buttonSecondary = on.copy(alpha = 0.10f),
-        sliderInactive = on.copy(alpha = 0.18f),
-        textFieldClear = on.copy(alpha = 0.24f),
-        borderGlass = on.copy(alpha = 0.16f),
-        textMain = on,
-        textMuted = on.copy(alpha = 0.66f),
-        foregroundSubtle = on.copy(alpha = 0.5f),
-        navigationActive = on.copy(alpha = 0.14f),
-    )
-}
-
 @Composable
 private fun AlbumHeroHeaderGradient(color: Color?, visible: Boolean) {
-    val fade by animateFloatAsState(
+    val fadeState = animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = tween(1500, easing = FastOutSlowInEasing),
         label = "album-header-glass-colour-fade",
     )
-    color?.takeIf { fade > 0.01f }?.let {
+    val brush = remember(color) {
+        color?.let {
+            Brush.verticalGradient(
+                0f to it.copy(alpha = 0.36f),
+                1f to it.copy(alpha = 0f),
+            )
+        }
+    }
+    if (brush != null) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(180.dp)
-                .background(
-                    Brush.verticalGradient(
-                        0f to it.copy(alpha = 0.36f * fade),
-                        1f to it.copy(alpha = 0f),
-                    ),
-                ),
+                .graphicsLayer { alpha = fadeState.value }
+                .background(brush),
         )
     }
 }
@@ -232,39 +251,76 @@ internal fun App(
         val currentStackPage = uiState.stackFor(uiState.selectedDestination).currentStackPage(uiState.selectedDestination)
         val currentPage = currentStackPage.page
         var albumHeroColor by remember { mutableStateOf<Color?>(null) }
-        // 歌单详情：整页使用封面的平均色，并根据明暗自适应文字/图标颜色。
-        val playlistTint = if (
-            currentPage == AppStackPage.PlaylistDetails || currentPage == AppStackPage.NeteasePlaylistDetails
-        ) {
+        // 歌单与专辑详情页的局部染色已下沉到 PlaylistTintedContainer；根级只保留顶部标题栏的颜色适配，避免重整棵树。
+        val isThemeTintedDetailPage = currentPage == AppStackPage.AlbumDetails ||
+            currentPage == AppStackPage.PlaylistDetails ||
+            currentPage == AppStackPage.NeteasePlaylistDetails
+        val playlistTint = if (isThemeTintedDetailPage) {
             albumHeroColor
         } else {
             null
         }
-        val targetPageTuneColors = remember(baseTuneColors, playlistTint) {
+        val targetHeaderTuneColors = remember(baseTuneColors, playlistTint) {
             adaptiveTuneColors(baseTuneColors, playlistTint)
         }
-        val pageTuneColors = rememberAnimatedTuneColors(
-            target = targetPageTuneColors,
+        val headerTuneColors = rememberAnimatedTuneColors(
+            target = targetHeaderTuneColors,
             animate = !reduceMotion,
+            durationMillis = 220,
         )
         val batchChromeHost = remember { BatchChromeHostState() }
+        val cardInspectHost = remember { com.exodidio.tune.ui.navigation.CardInspectHostState() }
+        cardInspectHost.enabled = destinations.settings.funFeatures.cardInspectPreview
         LaunchedEffect(currentStackPage) {
             batchChromeHost.dismissAll()
-        }
-        val isBatchChromeActive = batchChromeHost.isActive
-        // 换页时清掉上一页的封面取色，避免新页面在拿到自己的颜色前套用旧色。
-        LaunchedEffect(currentPage) {
+            cardInspectHost.dismiss()
+            // 换页时清掉上一页的封面取色，避免新页面（含同页型跳转如歌单->在线专辑）套用旧色。
             albumHeroColor = null
         }
+        val isBatchChromeActive = batchChromeHost.isActive
         val rootBackdrop = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) rememberLayerBackdrop() else null
         val activeBackdrop = if (uiState.controlStyle == ControlStyle.LiquidGlass && !reduceMotion) rootBackdrop else null
+        // 顶栏与顶栏按钮共用页面级 backdrop，不再单独捕获顶栏条带。
+        val headerControlsBackdrop = activeBackdrop
+        val headerScrollController = remember { PageHeaderScrollController() }
+        val pageTopBarHost = remember { PageTopBarHostState() }
+        val menuScrim = remember { com.exodidio.tune.ui.navigation.MenuScrimState() }
+        // 底栏滑块动画状态：App 持有，底栏组合重建不丢动画。
+        val densityForPill = LocalDensity.current
+        val navPillScope = rememberCoroutineScope()
+        val navPillHost = remember(densityForPill, reduceMotion, navPillScope) {
+            com.exodidio.tune.ui.navigation.NavPillMotionHost(densityForPill, reduceMotion, navPillScope)
+        }
+        // 页面条目 owner（独立 ViewModelStore/Lifecycle/SavedState），方案 C 基础设施。
+        val pageEntryOwners = remember { PageEntryOwners() }
+        val pageEntryActiveKeys = remember(uiState.destinationStacks) {
+            buildSet {
+                uiState.destinationStacks.forEach { (destination, pages) ->
+                    pages.forEachIndexed { index, page ->
+                        add(pageEntryOwners.keyOf(destination, page, index))
+                    }
+                }
+            }
+        }
+        LaunchedEffect(pageEntryActiveKeys) {
+            pageEntryOwners.retain(pageEntryActiveKeys)
+        }
+        // 页面内容可能因运行时把子树重建而丢 remember；用 holder 让页面 rememberSaveable 状态可恢复。
+        val appContentStateHolder = rememberSaveableStateHolder()
         CompositionLocalProvider(
-            LocalTuneColors provides pageTuneColors,
+            LocalTuneColors provides baseTuneColors,
+            com.exodidio.tune.ui.components.LocalGlassAppearanceColor provides baseTuneColors.background,
             LocalIconStyle provides uiState.iconStyle,
+            com.exodidio.tune.ui.components.LocalFeaturedCardStyle provides uiState.featuredCardStyle,
             LocalControlStyle provides uiState.controlStyle,
             LocalLiquidGlassBlurDp provides uiState.liquidGlassBlurDp,
+            LocalPageHeaderScrollController provides headerScrollController,
+            LocalPageTopBarHost provides pageTopBarHost,
+            com.exodidio.tune.ui.navigation.LocalMenuScrim provides menuScrim,
+            LocalPageEntryOwners provides pageEntryOwners,
             LocalTuneBackdrop provides activeBackdrop,
             LocalBatchChromeHost provides batchChromeHost,
+            com.exodidio.tune.ui.navigation.LocalCardInspectHost provides cardInspectHost,
             com.exodidio.tune.ui.components.LocalMoodRadioMenuActions provides com.exodidio.tune.ui.components.MoodRadioMenuActions(
                 playback.moodRadioEligibleTrackIds, playback.onStartMoodRadio,
             ),
@@ -336,11 +392,13 @@ internal fun App(
         var previousHeaderWasBlurred by remember { mutableStateOf(false) }
         val destinationChanged = previousDestination != uiState.selectedDestination
         val animateHeaderChanges = !destinationChanged
-        var settingsContentScrolled by remember { mutableStateOf(false) }
         var previousStackPage by remember { mutableStateOf(currentStackPage) }
         val isForwardHeaderTransition = currentStackPage.index >= previousStackPage.index
         val showsMiniPlayer = playbackState.showsMiniPlayer()
         var isFullScreenPlayerVisible by rememberSaveable { mutableStateOf(false) }
+        // 打开前先以不可见状态组合/布局一帧播放页，把首帧建树成本挪出展开动画。
+        var isFullScreenPlayerPrewarming by remember { mutableStateOf(false) }
+        val playerPrewarmScope = rememberCoroutineScope()
         var isFullScreenPlayerOpeningFromSwipe by remember { mutableStateOf(false) }
         var fullScreenPlayerDragProgress by remember { mutableFloatStateOf(0f) }
         var isFullScreenPlayerDragging by remember { mutableStateOf(false) }
@@ -371,6 +429,16 @@ internal fun App(
             // the panel. Deferring this callback to LaunchedEffect can leave it
             // stale until an unrelated playback-state recomposition occurs.
             onFullScreenPlayerVisibilityChanged(visible)
+        }
+        fun openPlayerWithPrewarm() {
+            if (isFullScreenPlayerVisible || isFullScreenPlayerPrewarming) return
+            isFullScreenPlayerPrewarming = true
+            playerPrewarmScope.launch {
+                // 等这一帧（不可见）完成组合与布局，再开始原有展开动画。
+                kotlinx.coroutines.android.awaitFrame()
+                isFullScreenPlayerPrewarming = false
+                setFullScreenPlayerVisible(true)
+            }
         }
         fun closeFullScreenPlayerThen(action: () -> Unit) {
             if (!isFullScreenPlayerVisible) {
@@ -428,19 +496,25 @@ internal fun App(
             animationSpec = tween(420, easing = FastOutSlowInEasing),
             label = "navigation-bottom-padding",
         )
-        val neteasePlaylists by NeteaseRepository.activePlaylists.collectAsStateWithLifecycle()
-        val neteaseSelectedId by NeteaseRepository.selectedPlaylistId.collectAsStateWithLifecycle()
-        val neteasePageTitle = remember(neteasePlaylists, neteaseSelectedId) {
-            neteasePlaylists.firstOrNull { it.id == neteaseSelectedId }?.name.orEmpty()
-        }
-        val pageTitle = when {
-            currentPage == AppStackPage.NeteasePlaylistDetails && neteasePageTitle.isNotBlank() -> neteasePageTitle
-            currentPage == AppStackPage.AlbumDetails || currentPage == AppStackPage.PlaylistDetails || currentPage == AppStackPage.ArtistDetails || currentPage == AppStackPage.LibraryFolderDetails || currentPage == AppStackPage.GenreDetails || currentPage == AppStackPage.ComposerDetails -> ""
-            // 资料库一级页的大标题放在内容里，随页面滚动；顶栏只保留悬浮按钮。
-            uiState.selectedDestination == AppDestination.Library && currentPage == AppStackPage.Root -> ""
-            uiState.selectedDestination == AppDestination.Home && currentPage == AppStackPage.Root -> ""
-            else -> stringResource(currentPage.titleRes(uiState.selectedDestination))
-        }
+        val isHeroDetailPage = currentPage in setOf(
+            AppStackPage.AlbumDetails,
+            AppStackPage.PlaylistDetails,
+            AppStackPage.ArtistDetails,
+            AppStackPage.LibraryFolderDetails,
+            AppStackPage.GenreDetails,
+            AppStackPage.ComposerDetails,
+            AppStackPage.NeteasePlaylistDetails,
+            AppStackPage.NeteaseArtistDetails,
+        )
+        val isRootTabWithoutHeaderTitle = currentPage == AppStackPage.Root &&
+            uiState.selectedDestination in setOf(
+                AppDestination.Home,
+                AppDestination.Library,
+                AppDestination.Discover,
+                AppDestination.Mine,
+                AppDestination.Search,
+            )
+        val isSearchPage = currentPage == AppStackPage.LibrarySearch
         val showBack = currentPage != AppStackPage.Root ||
             (uiState.selectedDestination == AppDestination.Settings && uiState.settingsReturnDestination != null) ||
             (uiState.selectedDestination == AppDestination.Account && uiState.accountReturnDestination != null)
@@ -448,10 +522,15 @@ internal fun App(
             uiState.selectedDestination != AppDestination.Settings
         val showCreatePlaylistAction = currentPage == AppStackPage.Root &&
             uiState.selectedDestination == AppDestination.Library
-        // 首页/资料库/新发现/我的 一级页不要顶栏，只保留右上角悬浮按钮；二级页保留顶栏。
+        // 首页/资料库/新发现/我的/搜索 一级页不要顶栏，只保留右上角悬浮按钮；二级页保留顶栏。
         val hideRootHeader = currentPage == AppStackPage.Root &&
-            (uiState.selectedDestination == AppDestination.Home || uiState.selectedDestination == AppDestination.Library ||
-                uiState.selectedDestination == AppDestination.Discover || uiState.selectedDestination == AppDestination.Mine)
+            uiState.selectedDestination in setOf(
+                AppDestination.Home,
+                AppDestination.Library,
+                AppDestination.Discover,
+                AppDestination.Mine,
+                AppDestination.Search,
+            )
         // 底栏标签：只允许可停靠的目的地，并保留用户调整后的顺序；合并模式下隐藏“我的”。
         val dockDestinations = remember(uiState.visibleTabs, uiState.mergeMineAndLibrary) {
             uiState.visibleTabs
@@ -463,15 +542,19 @@ internal fun App(
         }
         var mergedLibraryRootTab by rememberSaveable { mutableIntStateOf(0) }
         var mergedPlaylistsTab by rememberSaveable { mutableIntStateOf(0) }
-        var mergedArtistsTab by rememberSaveable { mutableIntStateOf(0) }
-        val showLibrarySortAction = currentPage == AppStackPage.LibraryTracks ||
-            (currentPage == AppStackPage.LibraryArtists && (!uiState.mergeMineAndLibrary || mergedArtistsTab == 1)) ||
-            currentPage == AppStackPage.LibraryAlbums ||
-            currentPage == AppStackPage.LibraryFolders ||
-            currentPage == AppStackPage.LibraryGenres || currentPage == AppStackPage.LibraryComposers
+        var mergedArtistsTab by rememberSaveable { mutableIntStateOf(1) }
         val showPlaylistAddAction = currentPage == AppStackPage.LibraryPlaylists &&
             (!uiState.mergeMineAndLibrary || mergedPlaylistsTab == 2)
         val neteaseLoggedIn by NeteaseRepository.loggedIn.collectAsStateWithLifecycle()
+        val neteaseSessionExpired by NeteaseRepository.sessionExpired.collectAsStateWithLifecycle()
+        val reloginPromptNonce by NeteaseRepository.reloginPromptNonce.collectAsStateWithLifecycle()
+        var sessionExpiredBannerDismissed by rememberSaveable { mutableStateOf(false) }
+        LaunchedEffect(neteaseSessionExpired) {
+            sessionExpiredBannerDismissed = false
+        }
+        LaunchedEffect(reloginPromptNonce) {
+            if (reloginPromptNonce > 0) sessionExpiredBannerDismissed = false
+        }
         val showMinePlaylistAddAction = (
             currentPage == AppStackPage.MineCreatedPlaylists ||
                 (currentPage == AppStackPage.LibraryPlaylists && uiState.mergeMineAndLibrary && mergedPlaylistsTab == 0)
@@ -480,61 +563,48 @@ internal fun App(
         var showCreateNeteasePlaylistSheet by rememberSaveable { mutableStateOf(false) }
         var createNeteaseBusy by remember { mutableStateOf(false) }
         var createNeteaseError by remember { mutableStateOf<String?>(null) }
-        var showSettingsMenu by remember { mutableStateOf(false) }
-        LaunchedEffect(uiState.selectedDestination, currentStackPage) { showSettingsMenu = false }
         var showLyricsInfoSheet by rememberSaveable { mutableStateOf(false) }
         var createPlaylistForTracks by remember { mutableStateOf<List<String>?>(null) }
         BackHandler(enabled = showBack) { onIntent(AppIntent.NavigateBack) }
 
-        val isContentScrolled by remember(uiState.selectedDestination, currentPage, homeListState, insightListState, libraryListState, tracksListState, artistsListState, albumsListState, artistDetailsListState, genreDetailsListState, composerDetailsListState, genresListState, composersListState, playlistsListState, duplicatesListState) {
-            derivedStateOf {
-                when {
-                    uiState.selectedDestination == AppDestination.Home && currentPage == AppStackPage.Root ->
-                        homeListState.firstVisibleItemIndex > 0 || homeListState.firstVisibleItemScrollOffset > 0
-                    uiState.selectedDestination == AppDestination.Insight && currentPage == AppStackPage.Root ->
-                        insightListState.firstVisibleItemIndex > 0 || insightListState.firstVisibleItemScrollOffset > 0
-                    uiState.selectedDestination == AppDestination.Library && currentPage == AppStackPage.Root ->
-                        libraryListState.firstVisibleItemIndex > 0 || libraryListState.firstVisibleItemScrollOffset > 0
-                    currentPage == AppStackPage.LibraryTracks ->
-                        tracksListState.firstVisibleItemIndex > 0 || tracksListState.firstVisibleItemScrollOffset > 0
-                    currentPage == AppStackPage.LibraryArtists ->
-                        artistsListState.firstVisibleItemIndex > 0 || artistsListState.firstVisibleItemScrollOffset > 0
-                    currentPage == AppStackPage.LibraryAlbums ->
-                        albumsListState.firstVisibleItemIndex > 0 || albumsListState.firstVisibleItemScrollOffset > 0
-                    currentPage == AppStackPage.ArtistDetails ->
-                        artistDetailsListState.firstVisibleItemIndex > 0 || artistDetailsListState.firstVisibleItemScrollOffset > 0
-                    currentPage == AppStackPage.GenreDetails ->
-                        genreDetailsListState.firstVisibleItemIndex > 0 || genreDetailsListState.firstVisibleItemScrollOffset > 0
-                    currentPage == AppStackPage.ComposerDetails ->
-                        composerDetailsListState.firstVisibleItemIndex > 0 || composerDetailsListState.firstVisibleItemScrollOffset > 0
-                    currentPage == AppStackPage.LibraryGenres ->
-                        genresListState.firstVisibleItemIndex > 0 || genresListState.firstVisibleItemScrollOffset > 0
-                    currentPage == AppStackPage.LibraryComposers ->
-                        composersListState.firstVisibleItemIndex > 0 || composersListState.firstVisibleItemScrollOffset > 0
-                    currentPage == AppStackPage.LibraryPlaylists ->
-                        playlistsListState.firstVisibleItemIndex > 0 || playlistsListState.firstVisibleItemScrollOffset > 0
-                    currentPage == AppStackPage.LibraryDuplicates ->
-                        duplicatesListState.firstVisibleItemIndex > 0 || duplicatesListState.firstVisibleItemScrollOffset > 0
-                    uiState.selectedDestination == AppDestination.Settings -> settingsContentScrolled
-                    else -> false
-                }
-            }
+        val headerMetrics by remember(currentStackPage, headerScrollController) {
+            derivedStateOf { headerScrollController.metricsFor(currentStackPage) }
         }
-        val showHeaderBlur = shouldShowHeaderBlur(
-            isContentScrolled = isContentScrolled,
-            destinationChanged = destinationChanged,
-            previousHeaderWasBlurred = previousHeaderWasBlurred,
-        )
         SideEffect {
             previousDestination = uiState.selectedDestination
-            previousHeaderWasBlurred = isContentScrolled
             previousStackPage = currentStackPage
         }
         AnchoredPopupMenuHost(
             hazeState = hazeState,
             dismissKey = currentStackPage,
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
+            var cardInspectHostOrigin by remember { mutableStateOf(Offset.Zero) }
+            LaunchedEffect(isFullScreenPlayerVisible, cardInspectHost.enabled) {
+                if (isFullScreenPlayerVisible || !cardInspectHost.enabled) {
+                    cardInspectHost.dismiss()
+                }
+            }
+            com.exodidio.tune.ui.navigation.AppShell(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { cardInspectHostOrigin = it.positionInRoot() },
+                underHeaderScrim = {
+                    if (menuScrim.active) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clickable(
+                                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                    indication = null,
+                                ) { menuScrim.onDismiss?.invoke() },
+                        )
+                    }
+                },
+                content = {
+            // 页面宿主：零参数局部组合，参数/状态的读取只在本作用域内失效；
+            // App 根重组时该调用可被整体跳过，页面子树不受 chrome 更新波及。
+            @Composable
+            fun PageContentHost() {
             AppDestinationContent(
                 stackPage = currentStackPage,
                 themeMode = uiState.themeMode,
@@ -575,6 +645,7 @@ internal fun App(
                 rememberTabPage = uiState.rememberTabPage,
                 mergeBottomBars = uiState.mergeBottomBars,
                 iconStyle = uiState.iconStyle,
+                featuredCardStyle = uiState.featuredCardStyle,
                 controlStyle = uiState.controlStyle,
                 liquidGlassBlurDp = uiState.liquidGlassBlurDp,
                 accentColor = uiState.accentColor,
@@ -599,250 +670,517 @@ internal fun App(
                 removedTrackIds = removedTrackIds,
                 onTracksRemovedFromLibrary = { ids -> removedTrackIds = removedTrackIds + ids.toSet() },
                 onAlbumHeroColorChanged = { color ->
-                    albumHeroColor = color
-                    library.details.onHeroColorChanged(color)
+                    val resolved = color.takeIf { it != Color.Unspecified && it != Color.Transparent }
+                    albumHeroColor = resolved
+                    if (resolved != null) {
+                        library.details.onHeroColorChanged(resolved)
+                    }
                 },
-                onSettingsContentScrolled = { settingsContentScrolled = it },
                 onEnterTerminalMode = { setTerminalMode(true) },
+                canReturnFromAccount = uiState.accountReturnDestination != null,
                 onContentScroll = { delta ->
                     if (!showsMiniPlayer) return@AppDestinationContent
                     if (navigationScrollAccumulator.update(delta, navigationScrollThresholdPx)) {
                         isNavigationCompact = navigationScrollAccumulator.compact
                     }
                 },
+                pageStateHolder = appContentStateHolder,
+                pageEntryOwners = pageEntryOwners,
             )
+            }
+            PageContentHost()
             AlbumHeroHeaderGradient(
                 color = albumHeroColor,
-                visible = currentPage == AppStackPage.AlbumDetails || currentPage == AppStackPage.PlaylistDetails ||
-                    currentPage == AppStackPage.ArtistDetails || currentPage == AppStackPage.LibraryFolderDetails ||
-                    currentPage == AppStackPage.GenreDetails || currentPage == AppStackPage.ComposerDetails,
+                visible = isHeroDetailPage && !isThemeTintedDetailPage,
             )
-            if (!hideRootHeader) {
-            StackPageHeader(
-                title = pageTitle,
-                hazeState = hazeState,
-                isContentScrolled = showHeaderBlur,
-                onBackClick = if (showBack) {
-                    { onIntent(AppIntent.NavigateBack) }
-                } else {
-                    null
                 },
-                hasActions = showSettingsButton || showCreatePlaylistAction || showLibrarySortAction || showPlaylistAddAction || showMinePlaylistAddAction || currentPage == AppStackPage.SettingsEqualizer || currentPage == AppStackPage.SettingsLyrics,
-                animateChanges = animateHeaderChanges,
-                titleStackKey = "${uiState.selectedDestination.name}:${currentPage.name}",
-                isForward = isForwardHeaderTransition,
-                backGlassTintAlpha = if (currentPage == AppStackPage.AlbumDetails || currentPage == AppStackPage.PlaylistDetails || currentPage == AppStackPage.ArtistDetails || currentPage == AppStackPage.LibraryFolderDetails || currentPage == AppStackPage.GenreDetails || currentPage == AppStackPage.ComposerDetails) 0.08f else null,
-            ) {
-                if (showSettingsButton) {
-                    Row(
-                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
-                        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-                    ) {
-                        if (showCreatePlaylistAction) {
-                            TuneGlassIconButton(
-                                hazeState = hazeState,
+                header = {
+            // 顶栏自成组合作用域：pageTopBarHost / headerMetrics 的读取只失效这里，
+            // 不再让 App 根作用域因顶栏状态变化而重组（进而波及页面子树）。
+            @Composable
+            fun AppHeaderChrome() {
+                val topBarOverride = pageTopBarHost.overrideFor(currentStackPage)
+                // 二级页的“设置”按钮与主页一致：先展开菜单（设置 / 账户），而不是直接进设置。
+                val stackSettingsLabel = stringResource(R.string.destination_settings)
+                val stackAccountLabel = stringResource(R.string.account_title)
+                val stackSettingsMenu = TuneHeaderPrimaryMenuSpec(
+                    key = "stack-settings-menu",
+                    width = 220.dp,
+                    offset = DpOffset(x = (-8).dp, y = 8.dp),
+                    shape = RoundedCornerShape(28.dp),
+                ) { dismiss ->
+                    ContextActionMenu(
+                        entries = listOf(
+                            ContextActionMenuEntry.Action(
+                                label = stackSettingsLabel,
+                                symbol = MaterialSymbols.Settings,
+                            ) {
+                                dismiss()
+                                onIntent(AppIntent.OpenSettings)
+                            },
+                            ContextActionMenuEntry.Action(
+                                label = stackAccountLabel,
+                                symbol = MaterialSymbols.Person,
+                            ) {
+                                dismiss()
+                                onIntent(AppIntent.OpenAccount)
+                            },
+                        ),
+                    )
+                }
+                val pageTitle = topBarOverride?.title ?: if (isHeroDetailPage || isRootTabWithoutHeaderTitle) {
+                    ""
+                } else {
+                    stringResource(currentPage.titleRes(uiState.selectedDestination))
+                }
+                val showInlineHeaderTitle = pageTitle.isNotBlank() && (
+                    topBarOverride?.title != null || isSearchPage || headerMetrics.isTitleCollapsed
+                )
+                val isContentScrolled = headerMetrics.isScrolled
+                val showHeaderBlur = shouldShowHeaderBlur(
+                    isContentScrolled = isContentScrolled,
+                    destinationChanged = destinationChanged,
+                    previousHeaderWasBlurred = previousHeaderWasBlurred,
+                )
+                SideEffect { previousHeaderWasBlurred = isContentScrolled }
+                val fallbackTopBarActionsSpec = when {
+                hideRootHeader -> {
+                    val auxActions = buildList {
+                        when (uiState.selectedDestination) {
+                            AppDestination.Library -> {
+                                if (uiState.mergeMineAndLibrary) {
+                                    add(
+                                        TuneHeaderActionItem(
+                                            id = "root-downloads",
+                                            symbol = MaterialSymbols.ArrowDownward,
+                                            label = stringResource(R.string.mine_downloads_title),
+                                            onClick = { onIntent(AppIntent.OpenPageHere(AppStackPage.MineDownloads)) },
+                                        ),
+                                    )
+                                }
+                                add(
+                                    TuneHeaderActionItem(
+                                        id = "root-create-playlist",
+                                        symbol = MaterialSymbols.PlaylistAdd,
+                                        label = stringResource(R.string.playlist_create),
+                                        onClick = { showCreatePlaylistSheet = true },
+                                    ),
+                                )
+                            }
+                            AppDestination.Mine -> {
+                                add(
+                                    TuneHeaderActionItem(
+                                        id = "root-downloads",
+                                        symbol = MaterialSymbols.ArrowDownward,
+                                        label = stringResource(R.string.mine_downloads_title),
+                                        onClick = { onIntent(AppIntent.OpenPageHere(AppStackPage.MineDownloads)) },
+                                    ),
+                                )
+                            }
+                            else -> Unit
+                        }
+                    }
+                    val settingsLabel = stringResource(R.string.destination_settings)
+                    val accountLabel = stringResource(R.string.account_title)
+                    TuneTopBarActionsSpec(
+                        capsuleActions = auxActions,
+                        primaryAction = TuneHeaderActionItem(
+                            id = "root-settings-menu",
+                            symbol = MaterialSymbols.Settings,
+                            label = settingsLabel,
+                            onClick = {},
+                        ),
+                        primaryMenu = TuneHeaderPrimaryMenuSpec(
+                            key = "root-settings-menu",
+                            width = 220.dp,
+                            offset = DpOffset(x = (-8).dp, y = 8.dp),
+                            shape = RoundedCornerShape(28.dp),
+                        ) { dismiss ->
+                            ContextActionMenu(
+                                entries = listOf(
+                                    ContextActionMenuEntry.Action(
+                                        label = settingsLabel,
+                                        symbol = MaterialSymbols.Settings,
+                                    ) {
+                                        dismiss()
+                                        onIntent(AppIntent.OpenSettings)
+                                    },
+                                    ContextActionMenuEntry.Action(
+                                        label = accountLabel,
+                                        symbol = MaterialSymbols.Person,
+                                    ) {
+                                        dismiss()
+                                        onIntent(AppIntent.OpenAccount)
+                                    },
+                                ),
+                            )
+                        },
+                    )
+                }
+                showSettingsButton -> TuneTopBarActionsSpec(
+                    capsuleActions = if (showCreatePlaylistAction) {
+                        listOf(
+                            TuneHeaderActionItem(
+                                id = "stack-create-playlist",
                                 symbol = MaterialSymbols.PlaylistAdd,
                                 label = stringResource(R.string.playlist_create),
                                 onClick = { showCreatePlaylistSheet = true },
-                            )
-                        }
-                        TuneGlassIconButton(
-                            hazeState = hazeState,
-                            symbol = MaterialSymbols.Settings,
-                            label = stringResource(R.string.destination_settings),
-                            onClick = { onIntent(AppIntent.OpenSettings) },
+                            ),
                         )
-                    }
-                } else if (showPlaylistAddAction) {
-                    androidx.compose.foundation.layout.Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
-                    ) {
-                        TuneGlassIconButton(
-                            hazeState = hazeState,
+                    } else {
+                        emptyList()
+                    },
+                    primaryAction = TuneHeaderActionItem(
+                        id = "stack-settings",
+                        symbol = MaterialSymbols.Settings,
+                        label = stringResource(R.string.destination_settings),
+                        menu = stackSettingsMenu,
+                        onClick = {},
+                    ),
+                    primaryMenu = stackSettingsMenu,
+                )
+                showPlaylistAddAction -> TuneTopBarActionsSpec(
+                    capsuleActions = listOf(
+                        TuneHeaderActionItem(
+                            id = "playlists-create",
                             symbol = MaterialSymbols.Add,
                             label = stringResource(R.string.playlist_create),
                             onClick = { showCreatePlaylistSheet = true },
-                        )
-                        TuneGlassIconButton(
-                            hazeState = hazeState,
+                        ),
+                        TuneHeaderActionItem(
+                            id = "playlists-import",
                             symbol = MaterialSymbols.FileImport,
                             label = stringResource(R.string.playlist_import_m3u),
                             onClick = { onIntent(AppIntent.ImportM3u) },
-                        )
-                    }
-                } else if (showMinePlaylistAddAction) {
-                    TuneGlassIconButton(
-                        hazeState = hazeState,
+                        ),
+                    ),
+                )
+                showMinePlaylistAddAction -> TuneTopBarActionsSpec(
+                    primaryAction = TuneHeaderActionItem(
+                        id = "netease-playlist-add",
                         symbol = MaterialSymbols.Add,
                         label = stringResource(R.string.netease_create_playlist_action),
                         onClick = {
                             createNeteaseError = null
                             showCreateNeteasePlaylistSheet = true
                         },
-                    )
-                } else if (currentPage == AppStackPage.SettingsEqualizer) {
-                    TuneGlassIconButton(
-                        hazeState = hazeState,
+                    ),
+                )
+                currentPage == AppStackPage.SettingsEqualizer -> TuneTopBarActionsSpec(
+                    primaryAction = TuneHeaderActionItem(
+                        id = "equalizer-profile-menu",
                         symbol = MaterialSymbols.MoreVert,
                         label = stringResource(R.string.equalizer_profile_menu),
                         onClick = { equalizerProfileSheet = EqualizerProfileSheet.Menu },
-                    )
-                } else if (currentPage == AppStackPage.SettingsLyrics) {
-                    TuneGlassIconButton(
-                        hazeState = hazeState,
+                    ),
+                )
+                currentPage == AppStackPage.SettingsLyrics -> TuneTopBarActionsSpec(
+                    primaryAction = TuneHeaderActionItem(
+                        id = "lyrics-info",
                         symbol = MaterialSymbols.Info,
                         label = stringResource(R.string.lyrics_info_action),
                         onClick = { showLyricsInfoSheet = true },
-                    )
-                } else if (currentPage == AppStackPage.LibraryTracks) {
-                    LibrarySortHeaderButton(
-                        hazeState = hazeState,
-                        options = listOf(
-                            LibrarySortOption(TrackSortOption.Name, R.string.sort_name),
-                            LibrarySortOption(TrackSortOption.Artist, R.string.sort_artist),
-                            LibrarySortOption(TrackSortOption.PlayCount, R.string.sort_play_count),
-                            LibrarySortOption(TrackSortOption.DateAdded, R.string.sort_date_added),
-                        ),
-                        selectedOption = tracksUiState.sortOption,
-                        sortOrder = tracksUiState.sortOrder,
-                        onSortOptionSelected = library.tracks.onSortOptionSelected,
-                        onToggleSortOrder = library.tracks.onToggleSortOrder,
-                    )
-                } else if (currentPage == AppStackPage.LibraryArtists && (!uiState.mergeMineAndLibrary || mergedArtistsTab == 1)) {
-                    LibrarySortHeaderButton(
-                        hazeState = hazeState,
-                        options = listOf(
-                            LibrarySortOption(ArtistSortOption.Name, R.string.sort_name),
-                            LibrarySortOption(ArtistSortOption.DateAdded, R.string.sort_date_added),
-                        ),
-                        selectedOption = artistsUiState.sortOption,
-                        sortOrder = artistsUiState.sortOrder,
-                        onSortOptionSelected = library.artists.onSortOptionSelected,
-                        onToggleSortOrder = library.artists.onToggleSortOrder,
-                    )
-                } else if (currentPage == AppStackPage.LibraryAlbums) {
-                    LibrarySortHeaderButton(
-                        hazeState = hazeState,
-                        options = listOf(
-                            LibrarySortOption(AlbumSortOption.Name, R.string.sort_name),
-                            LibrarySortOption(AlbumSortOption.Artist, R.string.sort_artist),
-                            LibrarySortOption(AlbumSortOption.DateAdded, R.string.sort_date_added),
-                        ),
-                        selectedOption = albumsUiState.sortOption,
-                        sortOrder = albumsUiState.sortOrder,
-                        onSortOptionSelected = library.albums.onSortOptionSelected,
-                        onToggleSortOrder = library.albums.onToggleSortOrder,
-                        layoutMode = albumsUiState.layoutMode,
-                        onLayoutModeSelected = library.albums.onLayoutModeSelected,
-                    )
-                } else if (currentPage == AppStackPage.LibraryFolders) {
-                    LibrarySortHeaderButton(
-                        hazeState = hazeState,
-                        options = listOf(
-                            LibrarySortOption(FolderSortOption.Name, R.string.sort_name),
-                            LibrarySortOption(FolderSortOption.TrackCount, R.string.sort_play_count),
-                            LibrarySortOption(FolderSortOption.DateAdded, R.string.sort_date_added),
-                        ),
-                        selectedOption = foldersUiState.sortOption,
-                        sortOrder = foldersUiState.sortOrder,
-                        onSortOptionSelected = library.folders.onSortOptionSelected,
-                        onToggleSortOrder = library.folders.onToggleSortOrder,
-                    )
-                } else if (currentPage == AppStackPage.LibraryGenres) {
-                    LibrarySortHeaderButton(
-                        hazeState = hazeState,
-                        options = listOf(
-                            LibrarySortOption(GenreSortOption.Name, R.string.sort_name),
-                            LibrarySortOption(GenreSortOption.DateAdded, R.string.sort_date_added),
-                        ),
-                        selectedOption = genresUiState.sortOption,
-                        sortOrder = genresUiState.sortOrder,
-                        onSortOptionSelected = library.genres.onSortOptionSelected,
-                        onToggleSortOrder = library.genres.onToggleSortOrder,
-                    )
-                } else if (currentPage == AppStackPage.LibraryComposers) {
-                    LibrarySortHeaderButton(
-                        hazeState = hazeState,
-                        options = listOf(
-                            LibrarySortOption(ComposerSortOption.Name, R.string.sort_name),
-                            LibrarySortOption(ComposerSortOption.DateAdded, R.string.sort_date_added),
-                        ),
-                        selectedOption = composersUiState.sortOption,
-                        sortOrder = composersUiState.sortOrder,
-                        onSortOptionSelected = library.composers.onSortOptionSelected,
-                        onToggleSortOrder = library.composers.onToggleSortOrder,
-                    )
-                }
-            }
-            }
-            if (hideRootHeader) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .statusBarsPadding()
-                        .padding(top = 8.dp, end = 20.dp),
-                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
-                ) {
-                    if (uiState.selectedDestination == AppDestination.Library) {
-                        if (uiState.mergeMineAndLibrary) {
-                            TuneGlassIconButton(
-                                hazeState = hazeState,
-                                symbol = MaterialSymbols.ArrowDownward,
-                                label = stringResource(R.string.mine_downloads_title),
-                                onClick = { onIntent(AppIntent.OpenPageHere(AppStackPage.MineDownloads)) },
-                            )
-                        }
-                        TuneGlassIconButton(
-                            hazeState = hazeState,
-                            symbol = MaterialSymbols.PlaylistAdd,
-                            label = stringResource(R.string.playlist_create),
-                            onClick = { showCreatePlaylistSheet = true },
-                        )
-                    } else if (uiState.selectedDestination == AppDestination.Mine) {
-                        TuneGlassIconButton(
-                            hazeState = hazeState,
-                            symbol = MaterialSymbols.ArrowDownward,
-                            label = stringResource(R.string.mine_downloads_title),
-                            onClick = { onIntent(AppIntent.OpenPageHere(AppStackPage.MineDownloads)) },
-                        )
-                    }
-                    AnchoredPopupMenu(
-                        expanded = showSettingsMenu,
-                        onDismissRequest = { showSettingsMenu = false },
-                        width = 180.dp,
-                        offset = DpOffset(x = (-8).dp, y = 8.dp),
-                        hazeState = hazeState,
-                        anchor = {
-                            TuneGlassIconButton(
-                                hazeState = hazeState,
-                                symbol = MaterialSymbols.Settings,
-                                label = stringResource(R.string.destination_settings),
-                                onClick = { showSettingsMenu = true },
-                            )
-                        },
-                    ) {
-                        com.exodidio.tune.ui.components.ContextActionMenu(
-                            entries = listOf(
-                                com.exodidio.tune.ui.components.ContextActionMenuEntry.Action(
-                                    label = stringResource(R.string.destination_settings),
-                                    symbol = MaterialSymbols.Settings,
-                                ) {
-                                    showSettingsMenu = false
-                                    onIntent(AppIntent.OpenSettings)
-                                },
-                                com.exodidio.tune.ui.components.ContextActionMenuEntry.Action(
-                                    label = stringResource(R.string.account_title),
-                                    symbol = MaterialSymbols.Person,
-                                ) {
-                                    showSettingsMenu = false
-                                    onIntent(AppIntent.OpenAccount)
-                                },
+                    ),
+                )
+                currentPage == AppStackPage.LibraryTracks -> TuneTopBarActionsSpec(
+                    primaryAction = TuneHeaderActionItem(
+                        id = "sort-tracks",
+                        symbol = MaterialSymbols.FilterList,
+                        label = stringResource(R.string.sort_by),
+                        onClick = {},
+                    ),
+                    primaryMenu = TuneHeaderPrimaryMenuSpec(
+                        key = "sort-tracks",
+                        width = 220.dp,
+                        shape = RoundedCornerShape(24.dp),
+                    ) { dismiss ->
+                        LibrarySortMenu(
+                            options = listOf(
+                                LibrarySortOption(TrackSortOption.Name, R.string.sort_name),
+                                LibrarySortOption(TrackSortOption.Artist, R.string.sort_artist),
+                                LibrarySortOption(TrackSortOption.PlayCount, R.string.sort_play_count),
+                                LibrarySortOption(TrackSortOption.DateAdded, R.string.sort_date_added),
                             ),
+                            selectedOption = tracksUiState.sortOption,
+                            sortOrder = tracksUiState.sortOrder,
+                            onSortOptionSelected = {
+                                library.tracks.onSortOptionSelected(it)
+                                dismiss()
+                            },
+                            onToggleSortOrder = {
+                                library.tracks.onToggleSortOrder()
+                                dismiss()
+                            },
+                            layoutMode = null,
+                            onLayoutModeSelected = null,
                         )
-                    }
+                    },
+                )
+                currentPage == AppStackPage.LibraryArtists && (!uiState.mergeMineAndLibrary || mergedArtistsTab == 1) -> TuneTopBarActionsSpec(
+                    primaryAction = TuneHeaderActionItem(
+                        id = "sort-artists",
+                        symbol = MaterialSymbols.FilterList,
+                        label = stringResource(R.string.sort_by),
+                        onClick = {},
+                    ),
+                    primaryMenu = TuneHeaderPrimaryMenuSpec(
+                        key = "sort-artists",
+                        width = 220.dp,
+                        shape = RoundedCornerShape(24.dp),
+                    ) { dismiss ->
+                        LibrarySortMenu(
+                            options = listOf(
+                                LibrarySortOption(ArtistSortOption.Name, R.string.sort_name),
+                                LibrarySortOption(ArtistSortOption.DateAdded, R.string.sort_date_added),
+                            ),
+                            selectedOption = artistsUiState.sortOption,
+                            sortOrder = artistsUiState.sortOrder,
+                            onSortOptionSelected = {
+                                library.artists.onSortOptionSelected(it)
+                                dismiss()
+                            },
+                            onToggleSortOrder = {
+                                library.artists.onToggleSortOrder()
+                                dismiss()
+                            },
+                            layoutMode = null,
+                            onLayoutModeSelected = null,
+                        )
+                    },
+                )
+                currentPage == AppStackPage.LibraryAlbums -> TuneTopBarActionsSpec(
+                    primaryAction = TuneHeaderActionItem(
+                        id = "sort-albums",
+                        symbol = MaterialSymbols.FilterList,
+                        label = stringResource(R.string.album_display_options),
+                        onClick = {},
+                    ),
+                    primaryMenu = TuneHeaderPrimaryMenuSpec(
+                        key = "sort-albums",
+                        width = 220.dp,
+                        shape = RoundedCornerShape(24.dp),
+                    ) { dismiss ->
+                        LibrarySortMenu(
+                            options = listOf(
+                                LibrarySortOption(AlbumSortOption.Name, R.string.sort_name),
+                                LibrarySortOption(AlbumSortOption.Artist, R.string.sort_artist),
+                                LibrarySortOption(AlbumSortOption.DateAdded, R.string.sort_date_added),
+                            ),
+                            selectedOption = albumsUiState.sortOption,
+                            sortOrder = albumsUiState.sortOrder,
+                            onSortOptionSelected = {
+                                library.albums.onSortOptionSelected(it)
+                                dismiss()
+                            },
+                            onToggleSortOrder = {
+                                library.albums.onToggleSortOrder()
+                                dismiss()
+                            },
+                            layoutMode = albumsUiState.layoutMode,
+                            onLayoutModeSelected = {
+                                library.albums.onLayoutModeSelected(it)
+                                dismiss()
+                            },
+                        )
+                    },
+                )
+                currentPage == AppStackPage.LibraryFolders -> TuneTopBarActionsSpec(
+                    primaryAction = TuneHeaderActionItem(
+                        id = "sort-folders",
+                        symbol = MaterialSymbols.FilterList,
+                        label = stringResource(R.string.sort_by),
+                        onClick = {},
+                    ),
+                    primaryMenu = TuneHeaderPrimaryMenuSpec(
+                        key = "sort-folders",
+                        width = 220.dp,
+                        shape = RoundedCornerShape(24.dp),
+                    ) { dismiss ->
+                        LibrarySortMenu(
+                            options = listOf(
+                                LibrarySortOption(FolderSortOption.Name, R.string.sort_name),
+                                LibrarySortOption(FolderSortOption.TrackCount, R.string.sort_play_count),
+                                LibrarySortOption(FolderSortOption.DateAdded, R.string.sort_date_added),
+                            ),
+                            selectedOption = foldersUiState.sortOption,
+                            sortOrder = foldersUiState.sortOrder,
+                            onSortOptionSelected = {
+                                library.folders.onSortOptionSelected(it)
+                                dismiss()
+                            },
+                            onToggleSortOrder = {
+                                library.folders.onToggleSortOrder()
+                                dismiss()
+                            },
+                            layoutMode = null,
+                            onLayoutModeSelected = null,
+                        )
+                    },
+                )
+                currentPage == AppStackPage.LibraryGenres -> TuneTopBarActionsSpec(
+                    primaryAction = TuneHeaderActionItem(
+                        id = "sort-genres",
+                        symbol = MaterialSymbols.FilterList,
+                        label = stringResource(R.string.sort_by),
+                        onClick = {},
+                    ),
+                    primaryMenu = TuneHeaderPrimaryMenuSpec(
+                        key = "sort-genres",
+                        width = 220.dp,
+                        shape = RoundedCornerShape(24.dp),
+                    ) { dismiss ->
+                        LibrarySortMenu(
+                            options = listOf(
+                                LibrarySortOption(GenreSortOption.Name, R.string.sort_name),
+                                LibrarySortOption(GenreSortOption.DateAdded, R.string.sort_date_added),
+                            ),
+                            selectedOption = genresUiState.sortOption,
+                            sortOrder = genresUiState.sortOrder,
+                            onSortOptionSelected = {
+                                library.genres.onSortOptionSelected(it)
+                                dismiss()
+                            },
+                            onToggleSortOrder = {
+                                library.genres.onToggleSortOrder()
+                                dismiss()
+                            },
+                            layoutMode = null,
+                            onLayoutModeSelected = null,
+                        )
+                    },
+                )
+                currentPage == AppStackPage.LibraryComposers -> TuneTopBarActionsSpec(
+                    primaryAction = TuneHeaderActionItem(
+                        id = "sort-composers",
+                        symbol = MaterialSymbols.FilterList,
+                        label = stringResource(R.string.sort_by),
+                        onClick = {},
+                    ),
+                    primaryMenu = TuneHeaderPrimaryMenuSpec(
+                        key = "sort-composers",
+                        width = 220.dp,
+                        shape = RoundedCornerShape(24.dp),
+                    ) { dismiss ->
+                        LibrarySortMenu(
+                            options = listOf(
+                                LibrarySortOption(ComposerSortOption.Name, R.string.sort_name),
+                                LibrarySortOption(ComposerSortOption.DateAdded, R.string.sort_date_added),
+                            ),
+                            selectedOption = composersUiState.sortOption,
+                            sortOrder = composersUiState.sortOrder,
+                            onSortOptionSelected = {
+                                library.composers.onSortOptionSelected(it)
+                                dismiss()
+                            },
+                            onToggleSortOrder = {
+                                library.composers.onToggleSortOrder()
+                                dismiss()
+                            },
+                            layoutMode = null,
+                            onLayoutModeSelected = null,
+                        )
+                    },
+                )
+                else -> TuneTopBarActionsSpec()
+            }
+            // 跨页面（尤其跨 Destination）时覆盖态会晚一帧才到达；这期间沿用上一组按钮，
+            // 让“旧按钮 → 新按钮”能走 blur/缩放过渡，而不是先被清空再蹦出来。
+            var lastTopBarActionsSpec by remember { mutableStateOf<TuneTopBarActionsSpec?>(null) }
+            val resolvedTopBarActionsSpec = topBarOverride?.actionsSpec ?: fallbackTopBarActionsSpec
+            val topBarActionsSpec = if (
+                currentPage != AppStackPage.Root &&
+                (destinationChanged || currentStackPage != previousStackPage) &&
+                topBarOverride?.actionsSpec == null &&
+                resolvedTopBarActionsSpec.hasNoActions() &&
+                lastTopBarActionsSpec != null
+            ) {
+                lastTopBarActionsSpec!!
+            } else {
+                resolvedTopBarActionsSpec
+            }
+            SideEffect {
+                if (!topBarActionsSpec.hasNoActions()) lastTopBarActionsSpec = topBarActionsSpec
+            }
+            // 歌单详情页对齐资料库布局：左边一颗胶囊放页面动作，右侧单独一颗常驻设置按钮，
+            // 保证进出页面时设置按钮的身份/位置不变。
+            val persistentSettingsPages = currentPage == AppStackPage.PlaylistDetails ||
+                currentPage == AppStackPage.NeteasePlaylistDetails
+            val mergedTopBarActionsSpec = if (
+                persistentSettingsPages &&
+                topBarActionsSpec.primaryAction?.id != "stack-settings"
+            ) {
+                val settingsLabel = stringResource(R.string.destination_settings)
+                val pagePrimary = topBarActionsSpec.primaryAction
+                val capsuleWithPagePrimary = if (pagePrimary != null) {
+                    topBarActionsSpec.capsuleActions + pagePrimary.copy(
+                        menu = pagePrimary.menu ?: topBarActionsSpec.primaryMenu,
+                    )
+                } else {
+                    topBarActionsSpec.capsuleActions
+                }
+                TuneTopBarActionsSpec(
+                    capsuleActions = capsuleWithPagePrimary,
+                    primaryAction = TuneHeaderActionItem(
+                        id = "stack-settings",
+                        symbol = MaterialSymbols.Settings,
+                        label = settingsLabel,
+                        menu = stackSettingsMenu,
+                        onClick = {},
+                    ),
+                    primaryMenu = stackSettingsMenu,
+                )
+            } else {
+                topBarActionsSpec
+            }
+            val reservedActionWidth = headerClusterReservedWidthDp(mergedTopBarActionsSpec).dp
+            CompositionLocalProvider(LocalTuneColors provides headerTuneColors) {
+                StackPageHeader(
+                    title = pageTitle,
+                    hazeState = hazeState,
+                    isContentScrolled = showHeaderBlur,
+                    onBackClick = if (showBack) {
+                        { onIntent(AppIntent.NavigateBack) }
+                    } else {
+                        null
+                    },
+                    hasActions = false,
+                    reservedActionWidth = reservedActionWidth,
+                    animateChanges = animateHeaderChanges,
+                    titleStackKey = "${uiState.selectedDestination.name}:${currentPage.name}",
+                    isForward = isForwardHeaderTransition,
+                    showBackControl = false,
+                    showTitle = showInlineHeaderTitle,
+                    hasLeftControl = showBack,
+                    centerTitle = true,
+                    useCompactTitle = true,
+                )
+                CompositionLocalProvider(LocalTuneBackdrop provides headerControlsBackdrop) {
+                    val headerActionGlassTint = if (isHeroDetailPage) headerTuneColors.glass.copy(alpha = 0.08f) else null
+                    TuneGlassBackButton(
+                        visible = showBack,
+                        hazeState = hazeState,
+                        glassTint = headerActionGlassTint,
+                        onClick = { onIntent(AppIntent.NavigateBack) },
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .statusBarsPadding()
+                            .padding(start = HeaderActionEndPaddingDp.dp, top = HeaderActionTopPaddingDp.dp),
+                    )
+                    TuneTopBarActionCluster(
+                        spec = mergedTopBarActionsSpec,
+                        hazeState = hazeState,
+                        glassTint = headerActionGlassTint,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .statusBarsPadding()
+                            .padding(top = HeaderActionTopPaddingDp.dp, end = HeaderActionEndPaddingDp.dp),
+                    )
                 }
             }
+            }
+            AppHeaderChrome()
+                },
+                overlays = {
             if (showCreatePlaylistSheet) {
                 CreatePlaylistBottomSheet(
                     onDismiss = { showCreatePlaylistSheet = false; createPlaylistForTracks = null },
@@ -936,101 +1274,90 @@ internal fun App(
                 )
                 null -> Unit
             }
-            AnimatedVisibility(
+                },
+                bottom = {
+            com.exodidio.tune.ui.navigation.AppBottomChrome(
                 visible = !isBatchChromeActive,
-                enter = if (reduceMotion) {
-                    EnterTransition.None
-                } else {
-                    fadeIn(animationSpec = tween(280, delayMillis = 60, easing = FastOutSlowInEasing)) +
-                        slideInVertically(
-                            initialOffsetY = { it / 2 },
-                            animationSpec = tween(300, delayMillis = 40, easing = FastOutSlowInEasing),
-                        )
+                selectedDestination = uiState.selectedDestination,
+                visibleDestinations = dockDestinations,
+                playbackState = playbackState,
+                playbackQueue = playbackQueue,
+                hazeState = hazeState,
+                compact = showCompactChrome,
+                chromeBottomPadding = chromeBottomPadding,
+                fullScreenExpansionProgress = fullScreenExpansionProgress,
+                reduceMotion = reduceMotion,
+                onExpand = {
+                    isNavigationCompact = false
+                    navigationScrollAccumulator.reset()
                 },
-                exit = if (reduceMotion) {
-                    ExitTransition.None
-                } else {
-                    fadeOut(animationSpec = tween(220, easing = FastOutSlowInEasing)) +
-                        slideOutVertically(
-                            targetOffsetY = { it / 2 },
-                            animationSpec = tween(240, easing = FastOutSlowInEasing),
-                        )
+                onDestinationSelected = { destination ->
+                    if (destination == uiState.selectedDestination) {
+                        if (destination == AppDestination.Home) {
+                            coroutineScope.launch {
+                                homeListState.animateScrollToItem(0)
+                            }
+                        } else if (destination == AppDestination.Discover) {
+                            coroutineScope.launch {
+                                discoverListState.animateScrollToItem(0)
+                            }
+                        } else if (destination == AppDestination.Mine) {
+                            coroutineScope.launch {
+                                mineListState.animateScrollToItem(0)
+                            }
+                        } else if (destination == AppDestination.Insight) {
+                            coroutineScope.launch {
+                                insightListState.animateScrollToItem(0)
+                            }
+                        } else if (destination == AppDestination.Library && currentPage == AppStackPage.Root) {
+                            coroutineScope.launch {
+                                libraryListState.animateScrollToItem(0)
+                            }
+                        }
+                    }
+                    onIntent(AppIntent.SelectDestination(destination))
                 },
+                onPrevious = playback.onPrevious,
+                onPlayPause = playback.onPlayPause,
+                onNext = playback.onNext,
+                onMiniPlayerDismiss = {
+                    isNavigationCompact = false
+                    navigationScrollAccumulator.reset()
+                    playback.onMiniPlayerDismiss()
+                },
+                onOpenFullScreenPlayer = {
+                    isFullScreenPlayerOpeningFromSwipe = false
+                    openPlayerWithPrewarm()
+                },
+                onFullScreenPlayerDrag = { progress ->
+                    isFullScreenPlayerDragging = true
+                    fullScreenPlayerDragProgress = progress
+                },
+                onFullScreenPlayerDragEnd = { shouldOpen ->
+                    isFullScreenPlayerDragging = false
+                    fullScreenPlayerDragProgress = 0f
+                    isFullScreenPlayerOpeningFromSwipe = shouldOpen
+                    setFullScreenPlayerVisible(shouldOpen)
+                },
+                onMiniPlayerBoundsChanged = { miniPlayerBounds = it },
+                pillHost = navPillHost,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(start = 20.dp, end = 20.dp, bottom = chromeBottomPadding),
-            ) {
-                NavigationChrome(
-                    selectedDestination = uiState.selectedDestination,
-                    visibleDestinations = dockDestinations,
-                    playbackState = playbackState,
-                    playbackQueue = playbackQueue,
-                    hazeState = hazeState,
-                    compact = showCompactChrome,
-                    onExpandClick = {
-                        isNavigationCompact = false
-                        navigationScrollAccumulator.reset()
-                    },
-                    onDestinationSelected = { destination ->
-                        if (destination == uiState.selectedDestination) {
-                            if (destination == AppDestination.Home) {
-                                coroutineScope.launch {
-                                    homeListState.animateScrollToItem(0)
-                                }
-                            } else if (destination == AppDestination.Discover) {
-                                coroutineScope.launch {
-                                    discoverListState.animateScrollToItem(0)
-                                }
-                            } else if (destination == AppDestination.Mine) {
-                                coroutineScope.launch {
-                                    mineListState.animateScrollToItem(0)
-                                }
-                            } else if (destination == AppDestination.Insight) {
-                                coroutineScope.launch {
-                                    insightListState.animateScrollToItem(0)
-                                }
-                            } else if (destination == AppDestination.Library && currentPage == AppStackPage.Root) {
-                                coroutineScope.launch {
-                                    libraryListState.animateScrollToItem(0)
-                                }
-                            }
-                        }
-                        onIntent(AppIntent.SelectDestination(destination))
-                    },
-                    onPreviousClick = playback.onPrevious,
-                    onPlayPauseClick = playback.onPlayPause,
-                    onNextClick = playback.onNext,
-                    onMiniPlayerDismiss = {
-                        isNavigationCompact = false
-                        navigationScrollAccumulator.reset()
-                        playback.onMiniPlayerDismiss()
-                    },
-                    onOpenFullScreenPlayer = {
-                        isFullScreenPlayerOpeningFromSwipe = false
-                        setFullScreenPlayerVisible(true)
-                    },
-                    onFullScreenPlayerDrag = { progress ->
-                        isFullScreenPlayerDragging = true
-                        fullScreenPlayerDragProgress = progress
-                    },
-                    onFullScreenPlayerDragEnd = { shouldOpen ->
-                        isFullScreenPlayerDragging = false
-                        // A partial pull must not remain as the overlay's source of truth
-                        // once the pointer is released. The overlay then animates to either
-                        // its closed or fully-open resting state.
-                        fullScreenPlayerDragProgress = 0f
-                        isFullScreenPlayerOpeningFromSwipe = shouldOpen
-                        setFullScreenPlayerVisible(shouldOpen)
-                    },
-                    fullScreenExpansionProgress = fullScreenExpansionProgress,
-                    bottomPadding = chromeBottomPadding,
-                    onMiniPlayerBoundsChanged = { miniPlayerBounds = it },
-                )
-            }
+            )
             BatchChromeOverlay(
                 host = batchChromeHost,
                 hazeState = hazeState,
                 reduceMotion = reduceMotion,
+            )
+                },
+                topOverlays = {
+            com.exodidio.tune.ui.navigation.CardInspectHostOverlay(
+                host = cardInspectHost,
+                containerOriginInRoot = cardInspectHostOrigin,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(15f),
             )
             val currentPlayingId = when (val state = playbackState) {
                 is PlaybackState.Preparing -> state.item.trackId
@@ -1080,6 +1407,7 @@ internal fun App(
             ) {
             FullScreenPlayer(
                 visible = isFullScreenPlayerVisible,
+                prewarm = isFullScreenPlayerPrewarming,
                 dragProgress = fullScreenPlayerDragProgress,
                 isDragging = isFullScreenPlayerDragging,
                 openingFromMiniPlayerSwipe = isFullScreenPlayerOpeningFromSwipe,
@@ -1173,6 +1501,50 @@ internal fun App(
                 hazeState = hazeState,
             )
             }
+            val showSessionExpiredBanner = neteaseLoggedIn &&
+                neteaseSessionExpired &&
+                !sessionExpiredBannerDismissed &&
+                !isBatchChromeActive &&
+                uiState.selectedDestination != AppDestination.Account &&
+                uiState.selectedDestination != AppDestination.Settings &&
+                (!isFullScreenPlayerVisible || isCurrentNeteaseTrack)
+            AnimatedVisibility(
+                visible = showSessionExpiredBanner,
+                enter = if (reduceMotion) {
+                    EnterTransition.None
+                } else {
+                    fadeIn(animationSpec = tween(220, easing = FastOutSlowInEasing)) +
+                        slideInVertically(
+                            initialOffsetY = { -it / 2 },
+                            animationSpec = tween(240, easing = FastOutSlowInEasing),
+                        )
+                },
+                exit = if (reduceMotion) {
+                    ExitTransition.None
+                } else {
+                    fadeOut(animationSpec = tween(180, easing = FastOutSlowInEasing)) +
+                        slideOutVertically(
+                            targetOffsetY = { -it / 2 },
+                            animationSpec = tween(200, easing = FastOutSlowInEasing),
+                        )
+                },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 66.dp, start = 16.dp, end = 16.dp),
+            ) {
+                NeteaseSessionExpiredBanner(
+                    hazeState = if (isFullScreenPlayerVisible || uiState.reduceTransparency) null else hazeState,
+                    darkOverlay = isFullScreenPlayerVisible,
+                    reduceTransparency = uiState.reduceTransparency,
+                    onRelogin = {
+                        closeFullScreenPlayerThen {
+                            onIntent(AppIntent.OpenAccount)
+                        }
+                    },
+                    onDismiss = { sessionExpiredBannerDismissed = true },
+                )
+            }
             trackContextSheet?.let { request ->
                 TrackContextBottomSheet(
                     request = request,
@@ -1184,12 +1556,23 @@ internal fun App(
                         val fromPlayer = trackContextSheetFromPlayer
                         trackContextSheet = null
                         trackContextSheetFromPlayer = false
-                        if (fromPlayer) {
-                            closeFullScreenPlayerThen {
-                                onIntent(AppIntent.OpenArtistDetails(artist.id, returnToPlayer = true))
+                        val neteaseId = artist.neteaseArtistId
+                        if (neteaseId != null && neteaseId > 0L) {
+                            if (fromPlayer) {
+                                closeFullScreenPlayerThen {
+                                    onIntent(AppIntent.OpenNeteaseArtist(neteaseId, artist.name, returnToPlayer = true))
+                                }
+                            } else {
+                                onIntent(AppIntent.OpenNeteaseArtist(neteaseId, artist.name))
                             }
                         } else {
-                            onIntent(AppIntent.OpenArtistDetails(artist.id))
+                            if (fromPlayer) {
+                                closeFullScreenPlayerThen {
+                                    onIntent(AppIntent.OpenArtistDetails(artist.id, returnToPlayer = true))
+                                }
+                            } else {
+                                onIntent(AppIntent.OpenArtistDetails(artist.id))
+                            }
                         }
                     },
                     onSearchLyrics = playback.onSearchLyrics,
@@ -1203,12 +1586,107 @@ internal fun App(
                     },
                 )
             }
-            }
+                },
+            )
         }
         BackHandler(enabled = isFullScreenPlayerVisible) {
             setFullScreenPlayerVisible(false)
             isFullScreenPlayerOpeningFromSwipe = false
         }
+        }
+    }
+}
+
+@Composable
+private fun NeteaseSessionExpiredBanner(
+    hazeState: HazeState?,
+    darkOverlay: Boolean,
+    reduceTransparency: Boolean,
+    onRelogin: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val colors = LocalTuneColors.current
+    val shape = RoundedCornerShape(999.dp)
+    val textColor = if (darkOverlay) Color.White else colors.textMain
+    val mutedColor = if (darkOverlay) Color.White.copy(alpha = 0.72f) else colors.textMuted
+    val borderColor = if (darkOverlay) Color.White.copy(alpha = 0.18f) else colors.borderGlass
+    val surfaceModifier = if (darkOverlay) {
+        Modifier
+            .clip(shape)
+            .background(Color(0xE81E1E22))
+            .border(0.5.dp, borderColor, shape)
+    } else {
+        Modifier
+            .clip(shape)
+            .then(
+                if (reduceTransparency) {
+                    Modifier.background(colors.glassOpaque)
+                } else {
+                    Modifier.tuneLiquidGlassBackground(
+                        hazeState = hazeState,
+                        colors = colors,
+                        shape = shape,
+                        enableLens = false,
+                    )
+                },
+            )
+            .border(0.5.dp, borderColor, shape)
+    }
+    Row(
+        modifier = surfaceModifier
+            .fillMaxWidth()
+            .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        MaterialSymbol(
+            symbol = MaterialSymbols.Info,
+            contentDescription = null,
+            size = 18.dp,
+            tint = colors.primary,
+        )
+        Text(
+            text = stringResource(R.string.netease_session_expired_banner),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Box(
+            modifier = Modifier
+                .clip(shape)
+                .background(colors.primary)
+                .clickable(role = Role.Button, onClick = onRelogin)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = stringResource(R.string.netease_relogin_action),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onPrimary,
+                maxLines = 1,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(CircleShape)
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = stringResource(R.string.netease_session_expired_later),
+                    onClick = onDismiss,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            MaterialSymbol(
+                symbol = MaterialSymbols.Close,
+                contentDescription = stringResource(R.string.netease_session_expired_later),
+                size = 16.dp,
+                tint = mutedColor,
+            )
         }
     }
 }

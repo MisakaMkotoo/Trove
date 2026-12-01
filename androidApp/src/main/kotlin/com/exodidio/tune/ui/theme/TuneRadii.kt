@@ -17,6 +17,12 @@ object TuneRadii {
     /** 列表行封面（实测 Apple Music 列表为 4dp）。 */
     val ListArtwork = 4.dp
 
+    /**
+     * 封面圆角比例（占封面边的百分比）：卡片封面与详情页封面统一使用，
+     * 两端形状相同，缩放过渡时纯缩放即可重合，不会出现圆角差异。
+     */
+    const val ArtworkCornerPercent = 5
+
     /** 胶囊半径：始终等于高度的一半。 */
     fun capsule(height: Dp): Dp = height / 2
 

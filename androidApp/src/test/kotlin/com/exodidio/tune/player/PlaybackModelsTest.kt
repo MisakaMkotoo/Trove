@@ -239,4 +239,35 @@ class PlaybackModelsTest {
         assertTrue(PlaybackState.Preparing(item, resumeIntent = true).showsPauseGlyph())
         assertFalse(PlaybackState.Preparing(item, resumeIntent = false).showsPauseGlyph())
     }
+
+    @Test
+    fun `repeated play tap debounce drops only when active track has not changed`() {
+        assertTrue(
+            shouldDropRepeatedPlayTap(
+                trackId = "track-1",
+                lastTapTrackId = "track-1",
+                lastTapAtMs = 1_000L,
+                nowElapsedMs = 1_200L,
+                currentActiveTrackId = "track-1",
+            ),
+        )
+        assertFalse(
+            shouldDropRepeatedPlayTap(
+                trackId = "track-1",
+                lastTapTrackId = "track-1",
+                lastTapAtMs = 1_000L,
+                nowElapsedMs = 1_200L,
+                currentActiveTrackId = "track-2",
+            ),
+        )
+        assertFalse(
+            shouldDropRepeatedPlayTap(
+                trackId = "track-1",
+                lastTapTrackId = "track-1",
+                lastTapAtMs = 1_000L,
+                nowElapsedMs = 2_000L,
+                currentActiveTrackId = "track-1",
+            ),
+        )
+    }
 }

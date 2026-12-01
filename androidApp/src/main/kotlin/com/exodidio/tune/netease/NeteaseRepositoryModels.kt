@@ -116,6 +116,7 @@ data class DiscoverData(
 )
 
 /** 首页动态分区（曲风精选/歌曲推荐/艺人新动向）：标题和内容都由服务端下发。 */
+@Serializable
 data class HomeSongSection(
     val title: String,
     /** 服务端没给标题时使用的本地文案（如“根据你喜爱的歌曲推荐”）。 */
@@ -123,6 +124,7 @@ data class HomeSongSection(
     val songs: List<LibraryTrack> = emptyList(),
 )
 
+@Serializable
 data class HomeFeedData(
     val loading: Boolean = false,
     val loaded: Boolean = false,
@@ -154,6 +156,7 @@ data class MineAlbum(
 )
 
 /** 歌手详情页展示数据。 */
+@Serializable
 data class NeteaseArtistDetailState(
     val artistId: String = "",
     val name: String = "",
@@ -176,6 +179,7 @@ data class NeteaseArtistDetailState(
     val error: String? = null,
 )
 
+@Serializable
 data class NeteaseArtistAlbumItem(
     val id: String,
     val name: String,
@@ -329,7 +333,7 @@ enum class DiscoverSquareTab {
 /** 歌单广场 / 排行榜 / 新碟上架 / 热门歌手统一状态。 */
 data class DiscoverSquareState(
     val activeTab: DiscoverSquareTab = DiscoverSquareTab.Playlists,
-    val selectedCategory: String = "全部",
+    val selectedCategory: String = "全部歌单",
     val categories: List<NeteasePlaylistCategory> = emptyList(),
     val playlists: List<DiscoverPlaylist> = emptyList(),
     val playlistsLoading: Boolean = false,

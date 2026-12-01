@@ -110,6 +110,17 @@ internal object NeteaseRepository {
     private val _sessionExpired = MutableStateFlow(false)
     val sessionExpired: StateFlow<Boolean> = _sessionExpired.asStateFlow()
 
+    /** 每次成功登录/重登递增，触发相关页面自动刷新。 */
+    private val _loginGeneration = MutableStateFlow(0)
+    val loginGeneration: StateFlow<Int> = _loginGeneration.asStateFlow()
+
+    /** 播放遇到登录失效时递增，重新唤起被用户暂时关闭的顶部重登提示。 */
+    private val _reloginPromptNonce = MutableStateFlow(0)
+    val reloginPromptNonce: StateFlow<Int> = _reloginPromptNonce.asStateFlow()
+
+    private const val VERIFY_COOLDOWN_MS = 45_000L
+    private const val FOREGROUND_VERIFY_INTERVAL_MS = 15 * 60_000L
+
     // 歌单落盘单写者：锁内只取内存快照，编码与原子写在 IO 单协程里做。
     private data class PersistSnapshot(
         val version: Long,
@@ -129,7 +140,10 @@ internal object NeteaseRepository {
     private val _accountInfo = MutableStateFlow<NeteaseClient.AccountInfo?>(null)
     val accountInfo: StateFlow<NeteaseClient.AccountInfo?> = _accountInfo.asStateFlow()
     private var accountInfoJob: Job? = null
+    private var verifySessionJob: Job? = null
     @Volatile private var accountLoadedAt = 0L
+    @Volatile private var lastSessionVerifiedAt = 0L
+    @Volatile private var lastSuspiciousProbeAt = 0L
 
     // 短信登录两次请求之间要复用 NMTID 等 cookie。
     @Volatile
@@ -183,6 +197,66 @@ internal object NeteaseRepository {
 
     internal fun markSessionExpired() {
         _sessionExpired.value = true
+    }
+
+    fun requestReloginPrompt() {
+        if (_sessionExpired.value) {
+            _reloginPromptNonce.value += 1
+        }
+    }
+
+    /** 主动校验当前网易云 cookie 是否仍然有效；单飞 + 45 秒冷却，网络异常不误判失效。 */
+    fun verifySessionIfNeeded(force: Boolean = false) {
+        val app = appContext ?: return
+        val c = cookie(app)
+        if (c.isNullOrBlank()) return
+        if (verifySessionJob?.isActive == true) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastSessionVerifiedAt < VERIFY_COOLDOWN_MS) return
+        verifySessionJob = ioScope.launch {
+            NeteaseClient.fetchAccountInfo(c).onSuccess { info ->
+                if (cookie(app) == c) {
+                    _accountInfo.value = info
+                    val verifiedAt = System.currentTimeMillis()
+                    accountLoadedAt = verifiedAt
+                    lastSessionVerifiedAt = verifiedAt
+                    _sessionExpired.value = false
+                    persistAccount(app, info)
+                }
+            }.onFailure { err ->
+                if (err is NeteaseWriteException.LoginRequired && cookie(app) == c) {
+                    markSessionExpired()
+                }
+                Log.w("NeteaseRepo", "session verify failed: ${err.message}")
+            }
+        }
+    }
+
+    /** 遇到可疑失败（如已登录却仅返回试听、歌单/接口异常）时触发一次防抖探测。 */
+    fun probeSessionAfterSuspiciousFailure() {
+        if (!_loggedIn.value || _sessionExpired.value) return
+        val now = System.currentTimeMillis()
+        if (now - lastSuspiciousProbeAt < VERIFY_COOLDOWN_MS) return
+        lastSuspiciousProbeAt = now
+        verifySessionIfNeeded(force = true)
+    }
+
+    /** 回到前台时按间隔校验登录态（已失效则每次回前台复核一次，以便恢复/确认）。 */
+    fun onAppForeground() {
+        if (!_loggedIn.value) return
+        val now = System.currentTimeMillis()
+        if (_sessionExpired.value || now - lastSessionVerifiedAt >= FOREGROUND_VERIFY_INTERVAL_MS) {
+            verifySessionIfNeeded(force = _sessionExpired.value)
+        }
+    }
+
+    internal fun handleSessionResultError(error: Throwable?) {
+        if (error == null) return
+        if (error is NeteaseWriteException.LoginRequired) {
+            markSessionExpired()
+        } else if (error !is java.io.IOException && _loggedIn.value) {
+            probeSessionAfterSuspiciousFailure()
+        }
     }
 
     fun isNeteaseLiked(songId: Long): Boolean = NeteaseWriteCoordinator.isLiked(songId)
@@ -358,6 +432,11 @@ internal object NeteaseRepository {
         val app = context.applicationContext
         appContext = app
         NeteaseWireConfig.initialize(app)
+        NeteaseWireTransport.onLoginRequiredResponse = { usedCookie ->
+            if (_loggedIn.value && !usedCookie.isNullOrBlank() && cookie(app) == usedCookie) {
+                markSessionExpired()
+            }
+        }
         NeteaseStreamProxy.setUpstreamRefresher { songId, registerCancel ->
             refreshStreamUrlBlockingWithTimeout(app, songId, registerCancel)
         }
@@ -365,6 +444,11 @@ internal object NeteaseRepository {
         NeteaseFeedLoader.loadSearchHistory(app)
         if (loaded) return
         loaded = true
+        // 首页缓存恢复只依赖 cookie（同步读 SharedPreferences），不排在读盘/启动网络之后：
+        // 启动即出缓存内容，网络刷新与播放索引登记都在后台。
+        ioScope.launch { NeteaseFeedLoader.restoreHomeFeedFromCache() }
+        // 每日推荐/私人雷达卡片的封面路径：冷启动先出上次的图，新数据回来覆盖。
+        FeaturedCardFaceCache.initialize(app)
         // 雷达目录先占位，磁盘/网络缓存就绪后覆盖；首帧不用等 6 个 JSON 解析。
         _radars.value = RadarCatalog.map { (id, name) -> NeteaseRadarSummary(id = id, name = name) }
         ioScope.launch {
@@ -376,6 +460,7 @@ internal object NeteaseRepository {
             runCatching { AndroidSyncRuntime.syncStore.awaitLoaded() }
             NeteaseFeedLoader.subscribeRecentTracks()
             if (_loggedIn.value) {
+                verifySessionIfNeeded(force = true)
                 NeteaseWriteCoordinator.refreshLikedIds(force = false)
             }
             _playlists.value.forEach { playlist ->
@@ -594,11 +679,19 @@ internal object NeteaseRepository {
     fun clearLogin(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_COOKIE).apply()
         invalidateStreamState()
+        verifySessionJob?.cancel()
+        verifySessionJob = null
+        lastSessionVerifiedAt = 0L
+        lastSuspiciousProbeAt = 0L
+        accountLoadedAt = 0L
+        _sessionExpired.value = false
         // 网页登录的登录态存在 WebView 的 Cookie 里：只清应用内 cookie 的话，
         // 下次打开网页登录页会直接是已登录状态，必须把 WebView 的 Cookie/存储一起清掉。
         runCatching {
             val cookieManager = CookieManager.getInstance()
-            cookieManager.removeAllCookies { cookieManager.flush() }
+            cookieManager.removeAllCookies {
+                ioScope.launch { runCatching { cookieManager.flush() } }
+            }
             WebStorage.getInstance().deleteAllData()
         }
         listOf(ACCOUNT_FILE, MINE_FILE, CACHE_PLAYLIST_FILE).forEach { name ->
@@ -610,6 +703,10 @@ internal object NeteaseRepository {
         NeteaseWriteCoordinator.resetOnLogout(context)
         NeteaseFeedLoader.resetOnLogout()
         _homeStatus.value = ""
+        ioScope.launch {
+            loadHomeFeed(force = true)
+            loadDiscover(force = true)
+        }
     }
 
     suspend fun createQrLogin(cookie: String? = null): Result<NeteaseLoginQr> = NeteaseClient.createQrLogin(cookie)
@@ -622,8 +719,13 @@ internal object NeteaseRepository {
             .putString(KEY_COOKIE, cookie).apply()
         // 未登录时拿到的可能是 30 秒试听直链，登录后必须重新取流。
         invalidateStreamState()
+        verifySessionJob?.cancel()
+        verifySessionJob = null
+        lastSessionVerifiedAt = System.currentTimeMillis()
+        lastSuspiciousProbeAt = 0L
         _sessionExpired.value = false
         _loggedIn.value = true
+        _loginGeneration.value += 1
         NeteaseWriteCoordinator.onLoginChanged()
         loadAccountInfo(force = true)
         // 登录后立刻补齐首页/新发现/红心 IDs 的个人化内容。
@@ -684,12 +786,20 @@ internal object NeteaseRepository {
             return
         }
         accountInfoJob = ioScope.launch {
-            NeteaseClient.fetchAccountInfo(c).onFailure {
-                Log.w("NeteaseRepo", "account failed ${it.message}")
+            NeteaseClient.fetchAccountInfo(c).onFailure { err ->
+                if (err is NeteaseWriteException.LoginRequired && cookie(app) == c) {
+                    markSessionExpired()
+                }
+                Log.w("NeteaseRepo", "account failed ${err.message}")
             }.onSuccess { info ->
-                _accountInfo.value = info
-                accountLoadedAt = System.currentTimeMillis()
-                persistAccount(app, info)
+                if (cookie(app) == c) {
+                    _accountInfo.value = info
+                    val now = System.currentTimeMillis()
+                    accountLoadedAt = now
+                    lastSessionVerifiedAt = now
+                    _sessionExpired.value = false
+                    persistAccount(app, info)
+                }
             }
         }
     }
@@ -774,6 +884,7 @@ internal object NeteaseRepository {
             val sourceId = NeteaseClient.playlistIdFrom(existing.sourceUrl)
                 ?: return@withContext Result.failure(IllegalStateException("快照缺少来源雷达"))
             val payload = NeteaseClient.fetchPlaylist(sourceId, cookie(context)).getOrElse {
+                handleSessionResultError(it)
                 return@withContext Result.failure(it)
             }
             val rebuilt = buildRecord(context, payload, existing)
@@ -795,7 +906,10 @@ internal object NeteaseRepository {
             val artistId = playlistId.removePrefix(ARTIST_PAGE_PREFIX).toLongOrNull()
                 ?: return@withContext Result.failure(IllegalStateException("歌手 ID 无效"))
             val entries = NeteaseClient.fetchArtistTopSongs(artistId.toString(), cookie(context))
-                .getOrElse { return@withContext Result.failure(it) }
+                .getOrElse {
+                    handleSessionResultError(it)
+                    return@withContext Result.failure(it)
+                }
             applyPayload(
                 context,
                 playlistId,
@@ -816,7 +930,10 @@ internal object NeteaseRepository {
             val albumId = playlistId.removePrefix(ALBUM_PAGE_PREFIX).toLongOrNull()
                 ?: return@withContext Result.failure(IllegalStateException("专辑 ID 无效"))
             val payload = NeteaseClient.fetchAlbumDetail(albumId, cookie(context))
-                .getOrElse { return@withContext Result.failure(it) }
+                .getOrElse {
+                    handleSessionResultError(it)
+                    return@withContext Result.failure(it)
+                }
             applyPayload(
                 context,
                 playlistId,
@@ -829,6 +946,7 @@ internal object NeteaseRepository {
             return@withContext Result.success(Unit)
         }
         val payload = NeteaseClient.fetchPlaylist(playlistId, cookie(context)).getOrElse {
+            handleSessionResultError(it)
             return@withContext Result.failure(it)
         }
         val record = buildRecord(context, payload, existing).copy(
@@ -933,6 +1051,8 @@ internal object NeteaseRepository {
             persistCache = existing?.persistCache ?: false,
         )
         updatePlaylists { list -> list.filterNot { it.id == id } + record }
+        // 每日推荐/私人雷达卡片：记住封面路径，冷启动不联网也能先出图。
+        if (id == DAILY_ID || id == RADAR_ID) FeaturedCardFaceCache.put(id, record.coverPath)
         // 与导入一致；等待封面补齐，保证首页/详情一出现就带封面。大歌单可改为后台补齐。
         if (awaitCovers) NeteaseMediaHelper.ensureEntryCovers(context, id)
         persistSoon()
@@ -945,8 +1065,9 @@ internal object NeteaseRepository {
         sourceUrl: String? = null,
         fullyHydrated: Boolean = true,
     ): NeteasePlaylistRecord {
+        val existingBySongId = existing?.entries?.associateBy { it.songId }.orEmpty()
         val fresh = payload.entries.map { entry ->
-            val previous = existing?.entries?.firstOrNull { it.songId == entry.songId }
+            val previous = existingBySongId[entry.songId]
             NeteaseEntryRecord(
                 songId = entry.songId,
                 title = entry.title,
@@ -1143,15 +1264,22 @@ internal object NeteaseRepository {
             // 试听只透传：清掉该曲目残留旧字节，避免试听与正片混在同一缓存 key。
             NeteaseStreamProxy.removeSong(songId)
             NeteaseStreamProxy.setUpstream(songId, resolution.url, allowCache = false)
+            if (_loggedIn.value && !_sessionExpired.value) {
+                probeSessionAfterSuspiciousFailure()
+            }
             resolution.url
         }
         NeteaseClient.NeteaseStream.LoginRequired -> {
-            _sessionExpired.value = true
+            markSessionExpired()
+            requestReloginPrompt()
             streamFailures[songId] = "登录已失效，请重新登录"
             null
         }
         is NeteaseClient.NeteaseStream.Unavailable -> {
             streamFailures[songId] = resolution.reason
+            if (_loggedIn.value) {
+                probeSessionAfterSuspiciousFailure()
+            }
             null
         }
     }
@@ -1190,13 +1318,15 @@ internal object NeteaseRepository {
         return NeteaseStreamProxy.warmHeadBytes(songId)
     }
 
+    fun entryTrackId(songId: Long): String = "netease:$songId"
+
     /**
      * 可播放条目：网易云侧只认自己的曲目。已下载就复用本曲目下载文件，
      * 否则登记一条仅播放的流式曲目（audioPath = netease://songId）。
      * 不再绑定本地/电脑曲库的同名曲目——两个来源保持单向关系。
      */
     fun entryTrack(entry: NeteaseEntryRecord, ensureCover: Boolean = true): LibraryTrack {
-        val existing = AndroidSyncRuntime.syncStore.trackForPlayback("netease:${entry.songId}")
+        val existing = AndroidSyncRuntime.syncStore.trackForPlayback(entryTrackId(entry.songId))
         if (existing != null) {
             // 已经物化过就直接复用；只在补到新封面时更新一次，避免每次组合重复写 store / 排下载。
             val cachedCover = appContext?.let { NeteaseCoverStore.cached(it, entry.songId) }?.absolutePath
@@ -1208,6 +1338,39 @@ internal object NeteaseRepository {
             return existing
         }
         return materializeStreamingTrack(entry, scheduleCover = ensureCover)
+    }
+
+    /**
+     * 批量物化歌单条目：一次写入 store，只发射一轮 StateFlow，避免大歌单逐首写入触发 O(N^2) 风暴。
+     * 仅在真正播放、加队列或批量操作时调用；详情页打开与列表渲染禁止全量物化。
+     */
+    internal fun ensureEntriesMaterialized(
+        entries: List<NeteaseEntryRecord>,
+        ensureCover: Boolean = false,
+    ): List<String> {
+        if (entries.isEmpty()) return emptyList()
+        val store = AndroidSyncRuntime.syncStore
+        val app = appContext
+        val ids = ArrayList<String>(entries.size)
+        val missing = ArrayList<LibraryTrack>()
+        val seenMissingIds = HashSet<String>()
+        for (entry in entries) {
+            val id = entryTrackId(entry.songId)
+            ids.add(id)
+            if (store.trackForPlayback(id) == null && seenMissingIds.add(id)) {
+                val cover = app?.let { NeteaseCoverStore.cached(it, entry.songId) }
+                    ?: entry.coverPath?.let(::File)?.takeIf { it.isFile }
+                    ?: entry.downloadedFile?.let { File(it).parentFile }
+                        ?.let { File(it, "${entry.songId}.cover.jpg") }
+                        ?.takeIf { it.isFile }
+                missing.add(NeteaseFeedLoader.buildStreamingTrack(entry, cover))
+                if (ensureCover) scheduleCover(entry)
+            }
+        }
+        if (missing.isNotEmpty()) {
+            store.putPlaybackOnlyTracks(missing)
+        }
+        return ids
     }
 
     /**
@@ -1270,6 +1433,22 @@ internal object NeteaseRepository {
     fun loadDiscover(force: Boolean = false) = NeteaseFeedLoader.loadDiscover(force)
 
     fun loadHomeFeed(force: Boolean = false) = NeteaseFeedLoader.loadHomeFeed(force)
+
+    /**
+     * 首页下拉刷新：动态分区 + 「专属精选推荐」五张卡的来源数据
+     * （每日推荐、私人雷达、心动/漫游/相似预览）一起重拉。
+     */
+    fun refreshHome() {
+        val app = appContext ?: return
+        loadHomeFeed(force = true)
+        ioScope.launch {
+            runCatching { loadDaily(app) }
+            runCatching { loadRadar(app) }
+            NeteaseModeEngine.prefetchHeartbeatPreview(app, force = true)
+            NeteaseModeEngine.prefetchRoamPreview(app, force = true)
+            NeteaseModeEngine.prefetchSimilarPreview(app, force = true)
+        }
+    }
 
     fun loadMine(force: Boolean = false) = NeteaseFeedLoader.loadMine(force)
 
@@ -1399,7 +1578,7 @@ internal object NeteaseRepository {
                     }
                 }
                 DAILY_ID
-            }
+            }.onFailure(::handleSessionResultError)
         }
 
     /** 强制换一批每日推荐并同步刷新首页推荐区块。 */
@@ -1413,7 +1592,7 @@ internal object NeteaseRepository {
                 val payload = NeteaseClient.fetchRadar(cookie(context)).getOrThrow()
                 applyPayload(context, RADAR_ID, payload.copy(name = "私人雷达"), dynamicKind = "radar", addedToPlaylists = false)
                 RADAR_ID
-            }
+            }.onFailure(::handleSessionResultError)
         }
 
     /** 登录用户的“我喜欢的音乐”：本质是真实歌单（specialType=5），按普通歌单浏览。 */
@@ -1455,7 +1634,7 @@ internal object NeteaseRepository {
                     persistLiked(context)
                 }
                 LIKED_ID
-            }
+            }.onFailure(::handleSessionResultError)
         }
 
     /** “我的”页同步到远端我喜欢的音乐元数据：修正旧缓存的曲目数量并标记需补全。 */
@@ -1694,7 +1873,7 @@ internal object NeteaseRepository {
             coverUrl = coverUrlForTrack(track).orEmpty(),
             coverPath = track.artworkPath,
             albumId = neteaseAlbumIdForTrack(track) ?: 0L,
-            artistIds = neteaseArtistIdForTrack(track)?.let(::listOf).orEmpty(),
+            artistIds = neteaseArtistIdsForTrack(track),
         )
 
     /** 在线歌手详情页：先占位并并行拉取歌手详情、歌曲与专辑分页。 */
@@ -1778,13 +1957,17 @@ internal object NeteaseRepository {
     /** 首页数据：每次启动自动拉取每日推荐、雷达和推荐歌单。 */
     suspend fun loadHome(context: Context) = withContext(Dispatchers.IO) {
         if (cookie(context).isNullOrBlank()) {
-            _homeStatus.value = "未登录：请先在设置→网易云歌单里登录"
+            _homeStatus.value = ""
+            // 未登录也预拉公开首页推荐，进首页即可浏览曲库和推荐歌单。
+            ioScope.launch { loadHomeFeed() }
             return@withContext
         }
         // 首页只保留每日推荐与私人雷达；去掉官方通用推荐歌单，避免堆一堆不相干列表。
         if (_playlists.value.any { it.dynamicKind == "rec" }) {
             updatePlaylists { list -> list.filterNot { it.dynamicKind == "rec" } }
         }
+        // 首页动态分区（曲风精选/歌曲推荐/艺人新动向/推荐歌单）与下面的启动请求并发，不排在其后。
+        ioScope.launch { loadHomeFeed() }
         val errors = mutableListOf<String>()
         runCatching { loadDaily(context) }.onFailure { errors += "每日推荐: ${it.message}" }
         runCatching { loadRadar(context) }.onFailure { errors += "雷达: ${it.message}" }
@@ -1801,8 +1984,6 @@ internal object NeteaseRepository {
         NeteaseWriteCoordinator.refreshLikedIds(force = false)
         // 雷达歌单：启动更新一次元数据。
         ioScope.launch { refreshRadarSummaries(context) }
-        // 首页动态分区（曲风精选/歌曲推荐/艺人新动向/推荐歌单）：启动后台加载。
-        ioScope.launch { loadHomeFeed() }
         Log.d(
             "NeteaseRepo",
             "home loaded daily=${playlistById(DAILY_ID)?.entries?.size} " +
@@ -1850,7 +2031,7 @@ internal object NeteaseRepository {
                     )
                     ioScope.launch { NeteaseMediaHelper.ensureEntryCovers(context, playlistId) }
                     Unit
-                }
+                }.onFailure(::handleSessionResultError)
                 playlistId.startsWith(ALBUM_PAGE_PREFIX) -> runCatching {
                     val albumId = playlistId.removePrefix(ALBUM_PAGE_PREFIX).toLongOrNull()
                         ?: error("专辑 ID 无效")
@@ -1865,12 +2046,12 @@ internal object NeteaseRepository {
                     )
                     ioScope.launch { NeteaseMediaHelper.ensureEntryCovers(context, playlistId) }
                     Unit
-                }
+                }.onFailure(::handleSessionResultError)
                 playlistId.startsWith(RECO_PREFIX) -> runCatching {
                     val sourceId = playlistId.removePrefix(RECO_PREFIX)
                     val payload = NeteaseClient.fetchPlaylist(sourceId, cookie(context)).getOrThrow()
                     applyPayload(context, playlistId, payload.copy(name = existing.name), dynamicKind = "rec", addedToPlaylists = false)
-                }
+                }.onFailure(::handleSessionResultError)
                 // 搜索点开的普通歌单：占位记录已在，这里补拉条目，页面不必等。
                 playlistId.all(Char::isDigit) -> runCatching {
                     val started = System.currentTimeMillis()
@@ -1892,7 +2073,7 @@ internal object NeteaseRepository {
                     playlistById(playlistId)?.let { updateRadarSummary(context, it) }
                     ioScope.launch { NeteaseMediaHelper.ensureEntryCovers(context, playlistId) }
                     Unit
-                }
+                }.onFailure(::handleSessionResultError)
                 else -> Result.success(Unit)
             }
         }
@@ -2008,10 +2189,12 @@ internal object NeteaseRepository {
 
     fun neteaseArtistIdForTrack(track: LibraryTrack): Long? = NeteaseMediaHelper.neteaseArtistIdForTrack(track)
 
+    fun neteaseArtistIdsForTrack(track: LibraryTrack): List<Long> = NeteaseMediaHelper.neteaseArtistIdsForTrack(track)
+
     fun playableTrackIds(playlistId: String): List<String> {
         val playlist = playlistById(playlistId) ?: return emptyList()
         playableIdsCache[playlistId]?.takeIf { it.entries === playlist.entries }?.let { return it.ids }
-        val ids = playlist.entries.map { entry -> entryTrack(entry, ensureCover = false).id }.distinct()
+        val ids = ensureEntriesMaterialized(playlist.entries, ensureCover = false).distinct()
         playableIdsCache[playlistId] = PlayableIdsCache(playlist.entries, ids)
         return ids
     }
@@ -2022,8 +2205,17 @@ internal object NeteaseRepository {
         songId: Long,
     ): Result<String> = NeteaseMediaHelper.ensureDownloaded(context, playlistId, songId)
 
+    suspend fun countPendingDownloads(context: Context, playlistId: String): Int =
+        NeteaseMediaHelper.countPendingDownloads(context, playlistId)
+
+    fun startDownloadAll(context: Context, playlistId: String) =
+        NeteaseMediaHelper.startDownloadAll(context, playlistId)
+
     suspend fun downloadAll(context: Context, playlistId: String): DownloadAllResult =
         NeteaseMediaHelper.downloadAll(context, playlistId)
+
+    fun cancelDownloadAll(playlistId: String) =
+        NeteaseMediaHelper.cancelDownloadAll(playlistId)
 
     /** 只持久化“已加入播放列表”的歌单；我的页缓存歌单写单独文件，随进程退出保留。 */
     private fun snapshotForPersist(): PersistSnapshot {

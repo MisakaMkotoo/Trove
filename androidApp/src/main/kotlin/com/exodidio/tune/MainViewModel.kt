@@ -39,11 +39,12 @@ data class AppUiState(
     val showComposers: Boolean = false,
     val rememberTabPage: Boolean = true,
     val mergeBottomBars: Boolean = true,
-    val iconStyle: IconStyle = IconStyle.Material,
-    val controlStyle: ControlStyle = ControlStyle.Frosted,
+    val iconStyle: IconStyle = IconStyle.Apple,
+    val controlStyle: ControlStyle = ControlStyle.LiquidGlass,
     val liquidGlassBlurDp: Float = com.exodidio.tune.settings.DefaultLiquidGlassBlurDp,
-    val accentColor: ThemeAccentColor = ThemeAccentColor.Red,
-    val mergeMineAndLibrary: Boolean = false,
+    val accentColor: ThemeAccentColor = ThemeAccentColor.Blue,
+    val mergeMineAndLibrary: Boolean = true,
+    val featuredCardStyle: com.exodidio.tune.settings.FeaturedCardStyle = com.exodidio.tune.settings.FeaturedCardStyle.Pixel,
     val selectedAlbumId: String? = null,
     val selectedArtistId: String? = null,
     val selectedFolderId: String? = null,
@@ -84,7 +85,7 @@ class MainViewModel(
     private var returnToPlayerAnchor: Pair<AppDestination, Int>? = null
     private val _effects = Channel<AppEffect>(Channel.BUFFERED)
     private val rememberTabPage = MutableStateFlow(true)
-    private val mergeMineAndLibrary = MutableStateFlow(false)
+    private val mergeMineAndLibrary = MutableStateFlow(true)
     init {
         viewModelScope.launch {
             themeModeStore.rememberTabPage.collect { rememberTabPage.value = it }
@@ -123,11 +124,12 @@ class MainViewModel(
         val showComposers: Boolean = false,
         val rememberTabPage: Boolean = true,
         val mergeBottomBars: Boolean = true,
-        val iconStyle: IconStyle = IconStyle.Material,
-        val controlStyle: ControlStyle = ControlStyle.Frosted,
+        val iconStyle: IconStyle = IconStyle.Apple,
+        val controlStyle: ControlStyle = ControlStyle.LiquidGlass,
         val liquidGlassBlurDp: Float = com.exodidio.tune.settings.DefaultLiquidGlassBlurDp,
-        val accentColor: ThemeAccentColor = ThemeAccentColor.Red,
-        val mergeMineAndLibrary: Boolean = false,
+        val accentColor: ThemeAccentColor = ThemeAccentColor.Blue,
+        val mergeMineAndLibrary: Boolean = true,
+        val featuredCardStyle: com.exodidio.tune.settings.FeaturedCardStyle = com.exodidio.tune.settings.FeaturedCardStyle.Pixel,
     )
 
     private val appearancePrefs = themeModeStore.themeMode
@@ -182,6 +184,9 @@ class MainViewModel(
         .combine(themeModeStore.mergeMineAndLibrary) { prefs, mergeMineAndLibrary ->
             prefs.copy(mergeMineAndLibrary = mergeMineAndLibrary)
         }
+        .combine(themeModeStore.featuredCardStyle) { prefs, style ->
+            prefs.copy(featuredCardStyle = style)
+        }
 
     val uiState: StateFlow<AppUiState> = combine(
         appearancePrefs,
@@ -212,6 +217,7 @@ class MainViewModel(
             liquidGlassBlurDp = appearance.liquidGlassBlurDp,
             accentColor = appearance.accentColor,
             mergeMineAndLibrary = appearance.mergeMineAndLibrary,
+            featuredCardStyle = appearance.featuredCardStyle,
             selectedAlbumId = albumId,
             destinationStacks = pages,
         )
@@ -274,6 +280,7 @@ class MainViewModel(
             is AppIntent.SetLiquidGlassBlurDp -> setLiquidGlassBlurDp(intent.blurDp)
             is AppIntent.SetAccentColor -> setAccentColor(intent.accentColor)
             is AppIntent.SetMergeMineAndLibrary -> setMergeMineAndLibrary(intent.enabled)
+            is AppIntent.SetFeaturedCardStyle -> setFeaturedCardStyle(intent.style)
             is AppIntent.ImportM3u -> _effects.trySend(AppEffect.PickM3uImport)
             is AppIntent.ExportM3u -> _effects.trySend(AppEffect.PickM3uExport(intent.playlistId))
             is AppIntent.OpenExternalUrl -> _effects.trySend(AppEffect.OpenExternalUrl(intent.url))
@@ -588,6 +595,10 @@ class MainViewModel(
             }
         }
         viewModelScope.launch { themeModeStore.setMergeMineAndLibrary(enabled) }
+    }
+
+    private fun setFeaturedCardStyle(style: com.exodidio.tune.settings.FeaturedCardStyle) {
+        viewModelScope.launch { themeModeStore.setFeaturedCardStyle(style) }
     }
 
     override fun onCleared() {

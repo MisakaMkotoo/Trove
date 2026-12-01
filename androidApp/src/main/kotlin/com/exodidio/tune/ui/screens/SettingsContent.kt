@@ -25,6 +25,7 @@ internal fun SettingsContent(
     modifier: Modifier = Modifier,
     onLyricsSelected: () -> Unit = {},
     onDownloadSelected: () -> Unit = {},
+    onDataAnalysisSelected: () -> Unit = {},
 ) {
     Column(
         modifier = modifier,
@@ -61,6 +62,11 @@ internal fun SettingsContent(
         LabeledCard(label = stringResource(R.string.settings_section_library)) {
             ActionList(
                 items = listOf(
+                    ActionListItem(
+                        labelRes = R.string.settings_data_analysis,
+                        leadingSymbol = MaterialSymbols.BarChart,
+                        onClick = onDataAnalysisSelected,
+                    ),
                     ActionListItem(
                         labelRes = R.string.settings_music_sync,
                         leadingSymbol = MaterialSymbols.Sync,

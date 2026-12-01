@@ -23,7 +23,7 @@ jobs:
           set -euo pipefail
           store_file="$GITHUB_WORKSPACE/build/fresh-release.keystore"
           store_pass="$(openssl rand -hex 24)"
-          key_alias="tune-temp-$(openssl rand -hex 8)"
+          key_alias="trove-temp-$(openssl rand -hex 8)"
           key_pass="$store_pass"
           mkdir -p "$(dirname "$store_file")"
           keytool -genkeypair -v \
@@ -34,7 +34,7 @@ jobs:
             -validity 30 \
             -storepass "$store_pass" \
             -keypass "$key_pass" \
-            -dname "CN=Tune Temporary Beta, OU=GitHub Actions, O=Exodi-dio, L=Cloud, C=US" \
+            -dname "CN=Trove Temporary Beta, OU=GitHub Actions, O=Trove, L=Cloud, C=US" \
             -noprompt
           {
             echo "MOBILE_KEYSTORE_FILE=$store_file"
@@ -100,5 +100,5 @@ jobs:
           echo "Using ${apks[0]}"
       - uses: actions/upload-artifact@v4
         with:
-          name: tune-prerelease-apks
+          name: trove-prerelease-apks
           path: ${{ env.APK_PATH }}

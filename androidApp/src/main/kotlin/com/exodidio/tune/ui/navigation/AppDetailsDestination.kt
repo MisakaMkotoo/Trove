@@ -207,6 +207,7 @@ internal fun SharedEntityDetailsPage(
             reduceTransparency = reduceTransparency,
             onOpenAlbum = { albumId -> onIntent(AppIntent.OpenAlbumDetails(albumId)) },
             onOpenArtist = { artistId -> onIntent(AppIntent.OpenArtistDetails(artistId)) },
+            onOpenAccount = { onIntent(AppIntent.OpenAccount) },
             onTrackContextBottomSheet = onTrackContextBottomSheet,
             onNavigateBack = { onIntent(AppIntent.NavigateBack) },
             onHeroColorChanged = onAlbumHeroColorChanged,

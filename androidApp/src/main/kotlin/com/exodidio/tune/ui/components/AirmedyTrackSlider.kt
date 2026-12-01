@@ -1,5 +1,6 @@
 package com.exodidio.tune.ui.components
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -109,6 +110,7 @@ fun TuneTrackSlider(
     var isInteracting by remember { mutableStateOf(false) }
     var dragPreviewValue by remember { mutableStateOf<Float?>(null) }
     var inertiaPreviewValue by remember { mutableStateOf<Float?>(null) }
+    var hasPendingInertiaCommit by remember { mutableStateOf(false) }
     var gestureToken by remember { mutableIntStateOf(0) }
     val inertiaJob = remember { mutableStateOf<Job?>(null) }
     var trackWidthPx by remember { mutableIntStateOf(0) }
@@ -212,9 +214,11 @@ fun TuneTrackSlider(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val activeToken = ++gestureToken
                     val interruptedPreview = inertiaPreviewValue
+                    val interruptedInertiaCommit = hasPendingInertiaCommit
                     inertiaJob.value?.cancel()
                     inertiaJob.value = null
                     inertiaPreviewValue = null
+                    hasPendingInertiaCommit = false
                     val dragStartValue = dragPreviewValue ?: interruptedPreview ?: currentSafeValue.value
                     isInteracting = true
                     currentOnInteractionChange.value(true)
@@ -225,8 +229,9 @@ fun TuneTrackSlider(
                         addPosition(down.uptimeMillis, down.position)
                     }
                     var lastNotch = if (rangeSize > 0f) {
-                        (((dragStartValue - valueRange.start) / rangeSize).coerceIn(0f, 1f) * 44f).roundToInt()
+                        (((dragStartValue - valueRange.start) / rangeSize).coerceIn(0f, 1f) * KnobDetentNotchCount).roundToInt()
                     } else 0
+                    var lastHapticUptimeMs = 0L
                     val holdScrubJob = if (currentOnScrubVelocityChange.value != null) {
                         coroutineScope.launch {
                             delay(140L)
@@ -252,19 +257,19 @@ fun TuneTrackSlider(
                             val totalDx = change.position.x - down.position.x
                             val totalDy = change.position.y - down.position.y
                             if (!horizontalDragActive) {
-                                if (abs(totalDy) > touchSlop * 1.35f && abs(totalDy) > abs(totalDx) * 1.5f) {
-                                    break
-                                }
-                                if (abs(totalDx) >= touchSlop * 0.45f && abs(totalDx) >= abs(totalDy) * 0.7f) {
-                                    horizontalDragActive = true
-                                    didDrag = true
-                                    holdScrubJob?.cancel()
-                                } else {
-                                    if (abs(totalDx) >= abs(totalDy) * 0.65f) {
-                                        change.consume()
+                                when (classifyTrackSliderPreDrag(totalDx, totalDy, touchSlop)) {
+                                    TrackSliderPreDragAction.YieldToVertical -> break
+                                    TrackSliderPreDragAction.LatchHorizontal -> {
+                                        horizontalDragActive = true
+                                        didDrag = true
+                                        holdScrubJob?.cancel()
                                     }
-                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                    continue
+                                    TrackSliderPreDragAction.HoldAndWait -> {
+                                        // 暂不放给外层纵向关闭手势，避免快速横向滑出时被抢走事件。
+                                        change.consume()
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        continue
+                                    }
                                 }
                             }
                             change.consume()
@@ -278,10 +283,13 @@ fun TuneTrackSlider(
                                 size.width.toFloat(),
                             )
                             if (updated != null && currentKnobDetentAndInertia.value && rangeSize > 0f) {
-                                val notch = (((updated - valueRange.start) / rangeSize).coerceIn(0f, 1f) * 44f).roundToInt()
+                                val notch = (((updated - valueRange.start) / rangeSize).coerceIn(0f, 1f) * KnobDetentNotchCount).roundToInt()
                                 if (notch != lastNotch) {
+                                    if (shouldEmitKnobDetentHaptic(notch, lastNotch, change.uptimeMillis, lastHapticUptimeMs)) {
+                                        lastHapticUptimeMs = change.uptimeMillis
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
                                     lastNotch = notch
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
                             }
                         }
@@ -305,11 +313,16 @@ fun TuneTrackSlider(
                             }
                             if (currentKnobDetentAndInertia.value && rangeSize > 0f && abs(coastTarget - finalValue) > rangeSize * 0.002f) {
                                 val startNotch = lastNotch
+                                val startHapticUptimeMs = lastHapticUptimeMs
+                                // 交由 inertiaPreviewValue 接管展示，避免 dragPreviewValue 继续遮挡惯性动画。
+                                dragPreviewValue = null
                                 inertiaPreviewValue = finalValue
+                                hasPendingInertiaCommit = true
                                 launchedInertia = true
                                 inertiaJob.value = coroutineScope.launch {
                                     val anim = Animatable(finalValue)
                                     var inertiaNotch = startNotch
+                                    var inertiaHapticUptimeMs = startHapticUptimeMs
                                     try {
                                         anim.animateTo(
                                             targetValue = coastTarget,
@@ -317,11 +330,18 @@ fun TuneTrackSlider(
                                         ) {
                                             inertiaPreviewValue = value
                                             currentOnValueChange.value(value)
-                                            val notch = (((value - valueRange.start) / rangeSize).coerceIn(0f, 1f) * 44f).roundToInt()
+                                            val notch = (((value - valueRange.start) / rangeSize).coerceIn(0f, 1f) * KnobDetentNotchCount).roundToInt()
                                             if (notch != inertiaNotch) {
+                                                val nowMs = SystemClock.uptimeMillis()
+                                                if (shouldEmitKnobDetentHaptic(notch, inertiaNotch, nowMs, inertiaHapticUptimeMs)) {
+                                                    inertiaHapticUptimeMs = nowMs
+                                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
                                                 inertiaNotch = notch
-                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             }
+                                        }
+                                        if (gestureToken == activeToken) {
+                                            hasPendingInertiaCommit = false
                                         }
                                         currentOnValueChangeFinished.value?.invoke()
                                     } catch (cancel: CancellationException) {
@@ -330,6 +350,7 @@ fun TuneTrackSlider(
                                         if (gestureToken == activeToken) {
                                             inertiaPreviewValue = null
                                             dragPreviewValue = null
+                                            hasPendingInertiaCommit = false
                                             isInteracting = false
                                             currentOnInteractionChange.value(false)
                                         }
@@ -338,6 +359,9 @@ fun TuneTrackSlider(
                             } else {
                                 currentOnValueChangeFinished.value?.invoke()
                             }
+                        } else if (interruptedInertiaCommit) {
+                            // 若在 110ms 惯性动画期间轻点打断而未继续拖动，仍提交之前已更新的进度，避免丢单弹回。
+                            currentOnValueChangeFinished.value?.invoke()
                         }
                     } finally {
                         holdScrubJob?.cancel()
@@ -424,6 +448,39 @@ fun TuneTrackSlider(
         }
     }
 }
+
+internal const val KnobDetentNotchCount = 44
+internal const val KnobDetentHapticMinIntervalMs = 18L
+
+internal enum class TrackSliderPreDragAction {
+    LatchHorizontal,
+    YieldToVertical,
+    HoldAndWait,
+}
+
+internal fun classifyTrackSliderPreDrag(
+    totalDx: Float,
+    totalDy: Float,
+    touchSlop: Float,
+): TrackSliderPreDragAction {
+    val absDx = abs(totalDx)
+    val absDy = abs(totalDy)
+    if (absDy > touchSlop * 1.5f && absDy > absDx * 1.6f) {
+        return TrackSliderPreDragAction.YieldToVertical
+    }
+    if (absDx >= touchSlop * 0.4f && absDx >= absDy * 0.55f) {
+        return TrackSliderPreDragAction.LatchHorizontal
+    }
+    return TrackSliderPreDragAction.HoldAndWait
+}
+
+internal fun shouldEmitKnobDetentHaptic(
+    notch: Int,
+    lastNotch: Int,
+    uptimeMs: Long,
+    lastHapticUptimeMs: Long,
+    minIntervalMs: Long = KnobDetentHapticMinIntervalMs,
+): Boolean = notch != lastNotch && (lastHapticUptimeMs == 0L || uptimeMs - lastHapticUptimeMs >= minIntervalMs)
 
 internal fun computeKnobInertiaTarget(
     finalValue: Float,

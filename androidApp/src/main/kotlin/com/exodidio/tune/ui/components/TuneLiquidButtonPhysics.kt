@@ -1,5 +1,6 @@
 package com.exodidio.tune.ui.components
 
+import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.VisibilityThreshold
@@ -7,14 +8,15 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -214,6 +216,20 @@ internal fun rememberTuneLiquidButtonPhysics(
     }
 }
 
+internal const val LiquidButtonKeyChangeCooldownMs = 180L
+
+internal fun shouldAcceptLiquidButtonDown(
+    downUptimeMs: Long,
+    keyActivatedAtMs: Long,
+    cooldownMs: Long = LiquidButtonKeyChangeCooldownMs,
+): Boolean = keyActivatedAtMs <= 0L || (downUptimeMs - keyActivatedAtMs) >= cooldownMs
+
+private class LiquidButtonKeyGuard {
+    var initialized: Boolean = false
+    var lastKey: Any? = null
+    var keyActivatedAtMs: Long = 0L
+}
+
 @Composable
 internal fun Modifier.liquidButtonGesture(
     physics: TuneLiquidButtonPhysics,
@@ -221,21 +237,45 @@ internal fun Modifier.liquidButtonGesture(
     reduceMotion: Boolean = LocalReduceMotion.current,
     allowParentVerticalScroll: Boolean = false,
     cancelRadiusDp: Dp = 44.dp,
+    interactionKey: Any? = Unit,
     onClick: () -> Unit,
 ): Modifier {
-    val currentOnClick by rememberUpdatedState(onClick)
-    val currentEnabled by rememberUpdatedState(enabled)
-    val currentReduceMotion by rememberUpdatedState(reduceMotion)
-    val currentAllowParentScroll by rememberUpdatedState(allowParentVerticalScroll)
+    val onClickState = rememberUpdatedState(onClick)
+    val enabledState = rememberUpdatedState(enabled)
+    val reduceMotionState = rememberUpdatedState(reduceMotion)
+    val allowParentScrollState = rememberUpdatedState(allowParentVerticalScroll)
+    val interactionKeyState = rememberUpdatedState(interactionKey)
     val cancelRadiusPx = with(LocalDensity.current) { cancelRadiusDp.toPx() }
     val scope = rememberCoroutineScope()
+    val keyGuard = remember(physics) { LiquidButtonKeyGuard() }
+    SideEffect {
+        if (!keyGuard.initialized) {
+            keyGuard.initialized = true
+            keyGuard.lastKey = interactionKey
+            keyGuard.keyActivatedAtMs = 0L
+        } else if (keyGuard.lastKey != interactionKey) {
+            keyGuard.lastKey = interactionKey
+            keyGuard.keyActivatedAtMs = SystemClock.uptimeMillis()
+        }
+    }
 
+    // 手势协程必须活过整次触摸：若把 interactionKey 放进 key，按钮内容在 DOWN/UP 之间
+    // 被替换时协程会中途重建，抬起的语义就落到新按钮上。身份变化由 DOWN 捕获 + UP 校验处理。
     return pointerInput(physics, cancelRadiusPx) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = true)
-            if (!currentEnabled) return@awaitEachGesture
+            if (!down.changedToDownIgnoreConsumed()) return@awaitEachGesture
+            if (!shouldAcceptLiquidButtonDown(down.uptimeMillis, keyGuard.keyActivatedAtMs)) {
+                return@awaitEachGesture
+            }
+            if (!enabledState.value) return@awaitEachGesture
+            val gestureKey = interactionKeyState.value
+            val gestureOnClick = onClickState.value
+            if (!allowParentScrollState.value) {
+                down.consume()
+            }
 
-            if (!currentReduceMotion) {
+            if (!reduceMotionState.value) {
                 physics.onPressStart()
             }
 
@@ -256,19 +296,24 @@ internal fun Modifier.liquidButtonGesture(
                         ?: event.changes.firstOrNull { it.pressed }
                         ?: break
                     if (change.changedToUpIgnoreConsumed()) {
-                        if (!cancelledByMove && !change.isConsumed) {
+                        if (
+                            !cancelledByMove &&
+                            !change.isConsumed &&
+                            enabledState.value &&
+                            interactionKeyState.value == gestureKey
+                        ) {
                             change.consume()
-                            currentOnClick()
+                            gestureOnClick()
                         }
                         break
                     }
                     activePointerId = change.id
-                    if (change.isConsumed) {
+                    if (change.isConsumed || interactionKeyState.value != gestureKey) {
                         break
                     }
                     val totalDelta = change.position - down.position
                     val distance = hypot(totalDelta.x, totalDelta.y)
-                    if (currentAllowParentScroll && !longPressEngaged &&
+                    if (allowParentScrollState.value && !longPressEngaged &&
                         abs(totalDelta.y) > touchSlop && abs(totalDelta.y) > abs(totalDelta.x) * 1.4f
                     ) {
                         // Let enclosing LazyColumn/ScrollView scroll cleanly.
@@ -280,13 +325,13 @@ internal fun Modifier.liquidButtonGesture(
                     if (longPressEngaged || distance > touchSlop * 0.5f) {
                         change.consume()
                     }
-                    if (!currentReduceMotion) {
+                    if (!reduceMotionState.value) {
                         physics.onDragOffset(totalDelta)
                     }
                 }
             } finally {
                 holdJob.cancel()
-                if (!currentReduceMotion) {
+                if (!reduceMotionState.value) {
                     physics.onRelease()
                 }
             }

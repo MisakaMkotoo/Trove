@@ -4,24 +4,33 @@ import androidx.compose.material3.Text
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.chrisbanes.haze.rememberHazeState
 import com.exodidio.tune.settings.ThemeMode
+import com.exodidio.tune.ui.components.CollapsingPageTitleContainer
 import com.exodidio.tune.ui.components.StackPageLayout
 import com.exodidio.tune.ui.components.StackPageHeader
 import com.exodidio.tune.ui.components.StackPageTitleTag
@@ -135,6 +144,59 @@ class StackPageLayoutTest {
         composeTestRule.onRoot().performTouchInput { click(titleBounds.center) }
 
         assertEquals(0, contentClicks)
+    }
+
+    @Test
+    fun headerHidesTitleWhenShowTitleIsFalse() {
+        composeTestRule.setContent {
+            TuneTheme(themeMode = ThemeMode.Light) {
+                StackPageHeader(
+                    title = "Hidden",
+                    hazeState = null,
+                    isContentScrolled = true,
+                    onBackClick = {},
+                    showTitle = false,
+                    animateChanges = false,
+                )
+            }
+        }
+
+        composeTestRule.onAllNodesWithTag(StackPageTitleTag).assertCountEquals(0)
+        composeTestRule.onNodeWithContentDescription(string(R.string.navigate_back)).assertIsDisplayed()
+    }
+
+    @Test
+    fun collapsingPageTitleContainerCollapsesTitleOnScroll() {
+        var collapsed = false
+        composeTestRule.setContent {
+            TuneTheme(themeMode = ThemeMode.Light) {
+                val listState = rememberLazyListState()
+                CollapsingPageTitleContainer(
+                    title = "Artists",
+                    topPadding = 0.dp,
+                    isChildAtTop = {
+                        listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+                    },
+                    onCollapseMetricsChanged = { _, _, isCollapsed -> collapsed = isCollapsed },
+                ) { childModifier ->
+                    LazyColumn(
+                        state = listState,
+                        modifier = childModifier.testTag("collapsing-list"),
+                    ) {
+                        items(40) { index ->
+                            Box(Modifier.fillMaxWidth().height(48.dp)) {
+                                Text("Item $index")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithText("Artists").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("collapsing-list").performTouchInput { swipeUp() }
+        composeTestRule.waitForIdle()
+        assertTrue(collapsed)
     }
 
     private fun string(resourceId: Int): String =

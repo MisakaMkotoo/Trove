@@ -1,10 +1,10 @@
 name: Bug report
-description: Something in Tune isn't working right
+description: Something in Trove isn't working right
 labels: [bug]
 body:
   - type: input
     attributes:
-      label: Tune version
+      label: Trove version
       description: Find it in Settings, About (e.g. 1.0.0)
     validations:
       required: true

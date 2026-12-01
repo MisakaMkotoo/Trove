@@ -1,6 +1,5 @@
 package com.exodidio.tune.ui.screens
 
-import androidx.compose.ui.test.assertDoesNotExist
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -24,7 +23,6 @@ class LibraryContentTest {
 
     @Test
     fun libraryContentDisplaysBrowseOnlyActionListItems() {
-        var searchClicked = false
         var artistsClicked = false
         var albumsClicked = false
         var tracksClicked = false
@@ -35,7 +33,6 @@ class LibraryContentTest {
         composeTestRule.setContent {
             TuneTheme(themeMode = ThemeMode.Dark) {
                 LibraryContent(
-                    onSearchSelected = { searchClicked = true },
                     onArtistsSelected = { artistsClicked = true },
                     onAlbumsSelected = { albumsClicked = true },
                     onTracksSelected = { tracksClicked = true },
@@ -49,9 +46,6 @@ class LibraryContentTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
 
         composeTestRule.onNodeWithText(context.getString(R.string.library_scan_local)).assertDoesNotExist()
-
-        composeTestRule.onNodeWithText(context.getString(R.string.library_search)).assertIsDisplayed().performClick()
-        assertTrue(searchClicked)
 
         composeTestRule.onNodeWithText(context.getString(R.string.library_artists)).assertIsDisplayed().performClick()
         assertTrue(artistsClicked)

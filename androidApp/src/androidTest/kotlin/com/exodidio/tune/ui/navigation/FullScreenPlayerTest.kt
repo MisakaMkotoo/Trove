@@ -541,7 +541,8 @@ class FullScreenPlayerTest {
                 FullScreenPlayerLyricsPanel(
                     trackId = "track-1",
                     lyrics = "[00:01.00]Primary ^ Translation\n[00:03.00]Next line",
-                    currentPositionMs = 1_000L,
+                    position = androidx.compose.runtime.mutableLongStateOf(1_000L),
+                    initialPositionMs = 1_000L,
                     onSeek = { seekPositionMs = it },
                     modifier = Modifier.height(180.dp),
                 )
@@ -562,7 +563,8 @@ class FullScreenPlayerTest {
                     trackId = "track-1",
                     lyrics = null,
                     loading = true,
-                    currentPositionMs = 0L,
+                    position = androidx.compose.runtime.mutableLongStateOf(0L),
+                    initialPositionMs = 0L,
                     onSeek = {},
                     modifier = Modifier.height(180.dp),
                 )
@@ -586,7 +588,8 @@ class FullScreenPlayerTest {
                 FullScreenPlayerLyricsPanel(
                     trackId = "track-1",
                     lyrics = "[00:03.00]Seekable line",
-                    currentPositionMs = 1_000L,
+                    position = androidx.compose.runtime.mutableLongStateOf(1_000L),
+                    initialPositionMs = 1_000L,
                     onSeek = onSeek,
                     modifier = Modifier.height(180.dp),
                 )

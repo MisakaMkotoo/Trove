@@ -12,9 +12,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.foundation.LocalOverscrollFactory
 import androidx.compose.foundation.isSystemInDarkTheme
 import com.exodidio.tune.settings.ThemeAccentColor
 import com.exodidio.tune.settings.ThemeMode
+import com.exodidio.tune.ui.components.TuneBounceOverscrollFactory
 
 data class TuneColors(
     val background: Color,
@@ -113,6 +116,40 @@ private val AmoledColors = TuneColors(
 
 val LocalTuneColors = staticCompositionLocalOf { LightColors }
 
+/** 歌单页取封面平均色时，文字/图标按背景明暗在黑白之间切换。 */
+internal fun adaptiveTuneColors(base: TuneColors, tint: Color?): TuneColors {
+    if (tint == null || tint == Color.Unspecified || tint == Color.Transparent) return base
+    val background = tint.copy(alpha = 1f)
+    val dark = background.luminance() < 0.5f
+    val on = if (dark) Color.White else Color.Black
+    return base.copy(
+        background = background,
+        card = background,
+        glass = on.copy(alpha = 0.10f),
+        glassOpaque = background,
+        glassElevated = on.copy(alpha = 0.14f),
+        buttonSecondary = on.copy(alpha = 0.10f),
+        sliderInactive = on.copy(alpha = 0.18f),
+        textFieldClear = on.copy(alpha = 0.24f),
+        borderGlass = on.copy(alpha = 0.16f),
+        textMain = on,
+        textMuted = on.copy(alpha = 0.66f),
+        foregroundSubtle = on.copy(alpha = 0.5f),
+        navigationActive = on.copy(alpha = 0.14f),
+    )
+}
+
+/** 局部歌单染色容器：只在详情页自身子树内直接应用自适应色彩，避免 17 路逐帧颜色动画拖垮列表与转场。 */
+@Composable
+internal fun PlaylistTintedContainer(
+    heroColor: Color?,
+    content: @Composable () -> Unit,
+) {
+    val base = LocalTuneColors.current
+    val tinted = remember(base, heroColor) { adaptiveTuneColors(base, heroColor) }
+    CompositionLocalProvider(LocalTuneColors provides tinted, content = content)
+}
+
 @Composable
 fun rememberAnimatedTuneColors(
     target: TuneColors,
@@ -165,7 +202,7 @@ fun rememberAnimatedTuneColors(
 @Composable
 fun TuneTheme(
     themeMode: ThemeMode,
-    accentColor: ThemeAccentColor = ThemeAccentColor.Red,
+    accentColor: ThemeAccentColor = ThemeAccentColor.Blue,
     content: @Composable () -> Unit,
 ) {
     val darkTheme = when (themeMode) {
@@ -201,7 +238,10 @@ fun TuneTheme(
         )
     }
 
-    CompositionLocalProvider(LocalTuneColors provides colors) {
+    CompositionLocalProvider(
+        LocalTuneColors provides colors,
+        LocalOverscrollFactory provides TuneBounceOverscrollFactory,
+    ) {
         MaterialTheme(colorScheme = colorScheme, content = content)
     }
 }

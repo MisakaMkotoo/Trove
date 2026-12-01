@@ -1,6 +1,5 @@
 package com.exodidio.tune.ui.navigation
 
-import android.os.Build
 import android.util.Log
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -109,18 +108,14 @@ import com.exodidio.tune.player.RepeatMode
 import com.exodidio.tune.player.SleepTimerState
 import com.exodidio.tune.sync.LibraryTrack
 import com.exodidio.tune.sync.metadataObject
-import com.exodidio.tune.ui.components.LocalControlStyle
 import com.exodidio.tune.ui.components.LocalReduceMotion
 import com.exodidio.tune.ui.components.LocalTuneBackdrop
 import com.exodidio.tune.ui.components.MaterialSymbol
 import com.exodidio.tune.ui.components.MaterialSymbols
 import com.exodidio.tune.ui.components.TrackContextBottomSheetRequest
 import com.exodidio.tune.ui.components.rememberArtworkThumbnail
-import com.exodidio.tune.settings.ControlStyle
 import com.exodidio.tune.settings.PlayerTheme
 import com.exodidio.tune.ui.theme.LocalTuneColors
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 private val FullScreenPlayerCompactArtworkSize = 60.dp
 /** 紧凑头再往右缩进：连同 20dp 内容边距对齐 Apple 实测的约 32dp。 */
 // 父列自带 20dp 水平内边距：这里 15dp 偏移 => 封面主体绝对左边距 35dp。
@@ -147,6 +142,7 @@ private val FullScreenPlayerArtworkVerticalReserve = 448.dp
 @Composable
 internal fun FullScreenPlayer(
     visible: Boolean,
+    prewarm: Boolean = false,
     dragProgress: Float,
     isDragging: Boolean,
     openingFromMiniPlayerSwipe: Boolean,
@@ -319,7 +315,8 @@ internal fun FullScreenPlayer(
         }
     }
 
-    if (expansionProgress.value <= 0f && !isDismissDragging) return
+    // prewarm：展开动画开始前先不可见地组合一帧，把首帧建树/布局成本挪出动画。
+    if (expansionProgress.value <= 0f && !isDismissDragging && !prewarm) return
     // 首帧立即从 MiniPlayer 已缓存缩略图与主色种子起步，避免首次展开时闪黑屏。
     val seedThumbnail = rememberArtworkThumbnail(item.artworkPath)
     val seedArtwork = remember(item.artworkPath, seedThumbnail) {
@@ -398,56 +395,28 @@ internal fun FullScreenPlayer(
         ?.toLongOrNull()
         ?.takeIf { it > 0L }
         ?.times(1_000L)
-    // 播放状态短暂滑过 Idle / Preparing 时位置不应归零，否则进度条与歌词会闪回开头。
-    // 初值直接取当前播放状态：避免首帧以 0 渲染造成一次闪跳。
-    var lastKnownPositionMs by remember {
-        mutableLongStateOf(
-            when (playbackState) {
-                is PlaybackState.Playing -> playbackState.positionMs
-                is PlaybackState.Paused -> playbackState.positionMs
-                else -> 0L
-            },
-        )
-    }
-    var lastKnownDurationMs by remember {
-        mutableLongStateOf(
-            when (playbackState) {
-                is PlaybackState.Playing -> playbackState.durationMs
-                is PlaybackState.Paused -> playbackState.durationMs
-                else -> 0L
-            },
-        )
-    }
-    var lastKnownPositionTrackId by remember {
-        mutableStateOf(playbackState.fullScreenItemOrNull()?.trackId)
-    }
-    LaunchedEffect(playbackState) {
-        val trackId = playbackState.fullScreenItemOrNull()?.trackId
-        if (trackId != null && trackId != lastKnownPositionTrackId) {
-            lastKnownPositionTrackId = trackId
-            lastKnownPositionMs = 0L
-            lastKnownDurationMs = 0L
+    // 播放位置不走页面级状态：5Hz tick 只更新这个 State，由进度条/歌词这些叶子读取，
+    // 页面本身不再因为位置变化而重组。
+    val playbackPositionFlow = com.exodidio.tune.player.AndroidPlaybackRuntime.controller().positionMs
+    val displayedPositionMs = remember { mutableLongStateOf(playbackPositionFlow.value) }
+    LaunchedEffect(item.trackId) {
+        displayedPositionMs.longValue = 0L
+        playbackPositionFlow.collect { position ->
+            // 切换过程中的瞬时 0 不把已有进度打回开头。
+            val transientZero = position == 0L && displayedPositionMs.longValue > 1_500L
+            if (!transientZero) displayedPositionMs.longValue = position
         }
-        val position = when (playbackState) {
-            is PlaybackState.Playing -> playbackState.positionMs
-            is PlaybackState.Paused -> playbackState.positionMs
-            else -> null
-        }
-        val duration = when (playbackState) {
-            is PlaybackState.Playing -> playbackState.durationMs
-            is PlaybackState.Paused -> playbackState.durationMs
-            else -> null
-        }
-        if (position != null) {
-            val sameTrack = trackId == lastKnownPositionTrackId
-            val transientZero = sameTrack && position == 0L && lastKnownPositionMs > 1_500L
-            if (!transientZero) lastKnownPositionMs = position
-        }
-        if (duration != null && duration > 0L) lastKnownDurationMs = duration
     }
-    val currentPositionMs = lastKnownPositionMs
-    val durationMs = lastKnownDurationMs
-    val displayedDurationMs = durationMs.takeIf { it > 0L } ?: metadataDurationMs
+    var lastKnownDurationMs by remember { mutableLongStateOf(0L) }
+    val durationMs = when (playbackState) {
+        is PlaybackState.Playing -> playbackState.durationMs
+        is PlaybackState.Paused -> playbackState.durationMs
+        else -> 0L
+    }
+    LaunchedEffect(durationMs) {
+        if (durationMs > 0L) lastKnownDurationMs = durationMs
+    }
+    val displayedDurationMs = lastKnownDurationMs.takeIf { it > 0L } ?: metadataDurationMs
     val isPreparing = playbackState is PlaybackState.Preparing
     val isBuffering = isPreparing || (playbackState as? PlaybackState.Playing)?.isBuffering == true
     val isPlaying = playbackState is PlaybackState.Playing && !playbackState.isBuffering
@@ -581,7 +550,7 @@ internal fun FullScreenPlayer(
     fun PlayerControls(callModifier: Modifier) {
         FullScreenPlayerControls(
             trackId = item.trackId,
-            currentPositionMs = currentPositionMs,
+            position = displayedPositionMs,
             durationMs = durationMs,
             displayedDurationMs = displayedDurationMs,
             isPreparing = isPreparing,
@@ -651,24 +620,19 @@ internal fun FullScreenPlayer(
             )
         }
     }
-    val playerBackdrop = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) rememberLayerBackdrop() else null
-    val activePlayerBackdrop = if (
-        LocalControlStyle.current == ControlStyle.LiquidGlass &&
-        !LocalReduceMotion.current &&
-        hazeState != null
-    ) {
-        playerBackdrop
-    } else {
-        null
-    }
     CompositionLocalProvider(
         LocalTuneColors provides effectivePlayerColors,
         LocalPlayerSurfaceColor provides lyricsOverlayColor,
-        LocalTuneBackdrop provides activePlayerBackdrop,
+        // 播放页没有液态玻璃消费者；这里提供 null，避免整页 backdrop 每帧录制。
+        LocalTuneBackdrop provides null,
     ) {
         BoxWithConstraints(
             modifier = modifier
                 .fillMaxSize()
+                // 预组合帧完全不可见（alpha=0），不改变展开动画任何视觉。
+                .graphicsLayer {
+                    alpha = if (prewarm && expansionProgress.value <= 0f && !visible) 0f else 1f
+                }
                 .onGloballyPositioned { panelOriginInRoot = it.positionInRoot() },
         ) {
         // The player column has 20dp padding on each side. On short screens,
@@ -740,7 +704,22 @@ internal fun FullScreenPlayer(
                 doubleTapSeekFeedback = null
             }
         }
-        val latestCurrentPositionMs by rememberUpdatedState(currentPositionMs)
+        var restingArtworkRectInRoot by remember { mutableStateOf<Rect?>(null) }
+        var isCardInspectActive by remember(item.trackId) { mutableStateOf(false) }
+        var cardInspectDragDelta by remember(item.trackId) { mutableStateOf(Offset.Zero) }
+        var cardInspectLiftProgress by remember(item.trackId) { mutableFloatStateOf(0f) }
+        val cardInspectEnabled = funFeatures.cardInspectPreview &&
+            !isPanelOpen &&
+            !lyricsView &&
+            !isPreparing &&
+            visible &&
+            p >= 0.99f
+        LaunchedEffect(cardInspectEnabled) {
+            if (!cardInspectEnabled) {
+                isCardInspectActive = false
+                cardInspectDragDelta = Offset.Zero
+            }
+        }
         val latestDurationMs by rememberUpdatedState(durationMs)
         val latestOnSeek by rememberUpdatedState(onSeek)
         val latestOnDismiss by rememberUpdatedState(onDismiss)
@@ -831,7 +810,6 @@ internal fun FullScreenPlayer(
                 presetSeed = item.title,
                 modifier = Modifier
                     .fillMaxSize()
-                    .then(if (activePlayerBackdrop == null) Modifier else Modifier.layerBackdrop(activePlayerBackdrop))
                     .then(if (glassHazeState == null) Modifier else Modifier.hazeSource(glassHazeState)),
             )
             Column(
@@ -903,9 +881,14 @@ internal fun FullScreenPlayer(
                             .size(artworkSize)
                             .offset(x = artworkHorizontalOffset)
                             .onGloballyPositioned { coords ->
-                                if (useMorph) {
-                                    val rect = coords.boundsInRoot()
-                                    if (rect.width > 0f && rect.height > 0f) {
+                                val rect = coords.boundsInRoot()
+                                if (rect.width > 0f && rect.height > 0f) {
+                                    if (!isPanelOpen && !lyricsView &&
+                                        kotlin.math.abs(artworkSize.value - expandedArtworkSize.value) < 0.5f
+                                    ) {
+                                        restingArtworkRectInRoot = rect
+                                    }
+                                    if (useMorph) {
                                         if (isPanelOpen || lyricsView) {
                                             if (kotlin.math.abs(artworkSize.value - FullScreenPlayerCompactArtworkSize.value) < 0.5f) {
                                                 compactArtworkTargetRectInRoot = rect
@@ -944,26 +927,38 @@ internal fun FullScreenPlayer(
                                             indication = null,
                                         )
                                     } else {
-                                        Modifier.pointerInput(item.trackId, isPreparing) {
-                                            if (isPreparing) return@pointerInput
-                                            detectTapGestures(
-                                                onDoubleTap = { tapOffset ->
-                                                    val dur = latestDurationMs
-                                                    if (dur <= 0L) return@detectTapGestures
-                                                    val isForward = tapOffset.x >= size.width / 2f
-                                                    val targetMs = (latestCurrentPositionMs + if (isForward) 10_000L else -10_000L)
-                                                        .coerceIn(0L, dur)
-                                                    lyricsSeekPositionMs = targetMs
-                                                    lyricsSeekRequestId += 1
-                                                    latestOnSeek(targetMs)
-                                                    haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                                                    doubleTapSeekFeedback = isForward to System.nanoTime()
+                                        Modifier
+                                            .artworkCardInspectGesture(
+                                                enabled = cardInspectEnabled,
+                                                trackKey = item.trackId,
+                                                onInspectStart = { isCardInspectActive = true },
+                                                onInspectDragDelta = { cardInspectDragDelta = it },
+                                                onInspectEnd = {
+                                                    isCardInspectActive = false
+                                                    cardInspectDragDelta = Offset.Zero
                                                 },
                                             )
-                                        }
+                                            .pointerInput(item.trackId, isPreparing) {
+                                                if (isPreparing) return@pointerInput
+                                                detectTapGestures(
+                                                    onDoubleTap = { tapOffset ->
+                                                        val dur = latestDurationMs
+                                                        if (dur <= 0L) return@detectTapGestures
+                                                        val isForward = tapOffset.x >= size.width / 2f
+                                                        val targetMs = (displayedPositionMs.longValue + if (isForward) 10_000L else -10_000L)
+                                                            .coerceIn(0L, dur)
+                                                        lyricsSeekPositionMs = targetMs
+                                                        lyricsSeekRequestId += 1
+                                                        latestOnSeek(targetMs)
+                                                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                                                        doubleTapSeekFeedback = isForward to System.nanoTime()
+                                                    },
+                                                )
+                                            }
                                     },
                                 )
                                 .graphicsLayer {
+                                    alpha = if (cardInspectLiftProgress > 0.01f) 0f else 1f
                                     translationX = flightTx
                                     translationY = flightTy
                                     scaleX = effectiveArtworkScale * flightScale
@@ -1152,7 +1147,8 @@ internal fun FullScreenPlayer(
                         onTranslationToggle = onTranslationToggle,
                         springStrength = lyricSpringStrength,
                         browseIdleReturnMs = lyricFocusReturnDelayMs,
-                        currentPositionMs = currentPositionMs,
+                        position = displayedPositionMs,
+                        initialPositionMs = playbackPositionFlow.value,
                         pendingSeekPositionMs = lyricsSeekPositionMs,
                         seekRequestId = lyricsSeekRequestId,
                         onSeek = onSeek,
@@ -1230,6 +1226,42 @@ internal fun FullScreenPlayer(
                             ),
                         )
                     }
+                }
+            }
+        }
+        val restingVisualArtworkRect = restingArtworkRectInRoot
+            ?.translate(-panelOriginInRoot.x, -panelOriginInRoot.y)
+            ?.let { r ->
+                if (kotlin.math.abs(artworkScale - 1f) < 0.001f) r
+                else {
+                    val halfW = r.width * artworkScale * 0.5f
+                    val halfH = r.height * artworkScale * 0.5f
+                    Rect(r.center.x - halfW, r.center.y - halfH, r.center.x + halfW, r.center.y + halfH)
+                }
+            }
+        ArtworkCardInspectOverlay(
+            active = isCardInspectActive,
+            dragDelta = cardInspectDragDelta,
+            restingArtworkRect = restingVisualArtworkRect,
+            restingCornerRadius = FullScreenArtworkCornerRadius,
+            dominantColor = coverArtwork?.dominant ?: LocalTuneColors.current.playerBackdrop,
+            onLiftProgressChanged = { cardInspectLiftProgress = it },
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(20f),
+        ) {
+            ArtworkLayers(
+                artwork = coverArtwork,
+                outgoingArtwork = outgoingArtwork,
+                incomingArtwork = incomingArtwork,
+                crossfadeProgress = crossfadeProgress,
+                isArtworkCrossfading = isArtworkCrossfading,
+                swap = artworkSwap,
+            )
+            if (funFeatures.vinylRingWear) {
+                val wearProgress = com.exodidio.tune.player.computeVinylWearProgress(currentTrackPlayCount)
+                if (wearProgress > 0.01f) {
+                    ArtworkVinylWearOverlay(vinylWearProgress = wearProgress)
                 }
             }
         }

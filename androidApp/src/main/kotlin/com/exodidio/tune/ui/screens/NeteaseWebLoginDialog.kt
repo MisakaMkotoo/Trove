@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.animation.AnimatedVisibility
@@ -58,9 +59,12 @@ import com.exodidio.tune.R
 import com.exodidio.tune.ui.components.MaterialSymbols
 import com.exodidio.tune.ui.components.TuneGlassIconButton
 import com.exodidio.tune.ui.theme.LocalTuneColors
+import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** 网页登录的两种页面形态：手机版（仅手机号）与电脑版（支持扫码）。 */
 internal enum class NeteaseWebLoginMode { Mobile, Desktop }
@@ -208,6 +212,7 @@ private const val DesktopLoginInjectScript = """
 @Composable
 internal fun NeteaseWebLoginDialog(
     mode: NeteaseWebLoginMode = NeteaseWebLoginMode.Mobile,
+    clearExistingCookies: Boolean = false,
     onDismiss: () -> Unit,
     onLoggedIn: (String) -> Unit,
 ) {
@@ -220,8 +225,30 @@ internal fun NeteaseWebLoginDialog(
     var pageProgress by remember { mutableIntStateOf(0) }
     var qrReady by remember { mutableStateOf(false) }
     var mobilePageLoaded by remember { mutableStateOf(false) }
+    var cookiesReady by remember(clearExistingCookies) { mutableStateOf(!clearExistingCookies) }
+
+    LaunchedEffect(clearExistingCookies) {
+        if (!clearExistingCookies) {
+            cookiesReady = true
+            return@LaunchedEffect
+        }
+        cookiesReady = false
+        withTimeoutOrNull(2_000L) {
+            suspendCancellableCoroutine<Unit> { cont ->
+                CookieManager.getInstance().removeAllCookies {
+                    if (cont.isActive) cont.resume(Unit)
+                }
+            }
+        }
+        WebStorage.getInstance().deleteAllData()
+        withContext(Dispatchers.IO) {
+            runCatching { CookieManager.getInstance().flush() }
+        }
+        cookiesReady = true
+    }
 
     fun checkLogin() {
+        if (!cookiesReady) return
         val cookie = readMusicCookie()
         if (cookie != null) {
             status = credentialObtainedText
@@ -305,58 +332,60 @@ internal fun NeteaseWebLoginDialog(
                                 .border(0.5.dp, colors.borderGlass, qrCardShape),
                             contentAlignment = Alignment.Center,
                         ) {
-                            AndroidView(
-                                modifier = Modifier.fillMaxSize(),
-                                factory = { viewContext ->
-                                    WebView(viewContext).apply {
-                                        setBackgroundColor(android.graphics.Color.WHITE)
-                                        settings.javaScriptEnabled = true
-                                        settings.domStorageEnabled = true
-                                        settings.userAgentString = DesktopUserAgent
-                                        settings.useWideViewPort = true
-                                        settings.loadWithOverviewMode = true
-                                        settings.builtInZoomControls = false
-                                        settings.displayZoomControls = false
-                                        CookieManager.getInstance().setAcceptCookie(true)
-                                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                                        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                                            runCatching {
-                                                WebViewCompat.addDocumentStartJavaScript(this, DesktopSpoofScript, setOf("*"))
-                                            }.onFailure {
-                                                Log.w("NeteaseLogin", "docstart failed: ${it.message}")
+                            if (cookiesReady) {
+                                AndroidView(
+                                    modifier = Modifier.fillMaxSize(),
+                                    factory = { viewContext ->
+                                        WebView(viewContext).apply {
+                                            setBackgroundColor(android.graphics.Color.WHITE)
+                                            settings.javaScriptEnabled = true
+                                            settings.domStorageEnabled = true
+                                            settings.userAgentString = DesktopUserAgent
+                                            settings.useWideViewPort = true
+                                            settings.loadWithOverviewMode = true
+                                            settings.builtInZoomControls = false
+                                            settings.displayZoomControls = false
+                                            CookieManager.getInstance().setAcceptCookie(true)
+                                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                                                runCatching {
+                                                    WebViewCompat.addDocumentStartJavaScript(this, DesktopSpoofScript, setOf("*"))
+                                                }.onFailure {
+                                                    Log.w("NeteaseLogin", "docstart failed: ${it.message}")
+                                                }
                                             }
-                                        }
-                                        webChromeClient = object : WebChromeClient() {
-                                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                                pageProgress = newProgress
+                                            webChromeClient = object : WebChromeClient() {
+                                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                                    pageProgress = newProgress
+                                                }
                                             }
-                                        }
-                                        webViewClient = object : WebViewClient() {
-                                            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
-                                                Log.d("NeteaseLogin", "page start url=${url.take(160)}")
-                                                super.onPageStarted(view, url, favicon)
-                                            }
+                                            webViewClient = object : WebViewClient() {
+                                                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                                                    Log.d("NeteaseLogin", "page start url=${url.take(160)}")
+                                                    super.onPageStarted(view, url, favicon)
+                                                }
 
-                                            override fun onPageFinished(view: WebView, url: String) {
-                                                Log.d("NeteaseLogin", "page finish url=${url.take(160)}")
-                                                view.evaluateJavascript(DesktopSpoofScript, null)
-                                                view.evaluateJavascript(DesktopLoginInjectScript) { result ->
-                                                    Log.d("NeteaseLogin", "inject result=$result")
-                                                    if (result?.contains("ok-") == true) qrReady = true
+                                                override fun onPageFinished(view: WebView, url: String) {
+                                                    Log.d("NeteaseLogin", "page finish url=${url.take(160)}")
+                                                    view.evaluateJavascript(DesktopSpoofScript, null)
+                                                    view.evaluateJavascript(DesktopLoginInjectScript) { result ->
+                                                        Log.d("NeteaseLogin", "inject result=$result")
+                                                        if (result?.contains("ok-") == true) qrReady = true
+                                                    }
+                                                    view.evaluateJavascript(DesktopDiagScript) { diag ->
+                                                        Log.d("NeteaseLogin", "diag=$diag")
+                                                    }
+                                                    if (readMusicCookie() != null) checkLogin()
                                                 }
-                                                view.evaluateJavascript(DesktopDiagScript) { diag ->
-                                                    Log.d("NeteaseLogin", "diag=$diag")
-                                                }
-                                                if (readMusicCookie() != null) checkLogin()
                                             }
+                                            loadUrl("https://music.163.com/")
+                                            webView = this
                                         }
-                                        loadUrl("https://music.163.com/")
-                                        webView = this
-                                    }
-                                },
-                            )
+                                    },
+                                )
+                            }
                             androidx.compose.animation.AnimatedVisibility(
-                                visible = !qrReady,
+                                visible = !cookiesReady || !qrReady,
                                 enter = fadeIn(tween(180)),
                                 exit = fadeOut(tween(220)),
                             ) {
@@ -376,7 +405,10 @@ internal fun NeteaseWebLoginDialog(
                                             color = colors.primary,
                                         )
                                         Text(
-                                            text = stringResource(R.string.netease_web_loading_qr),
+                                            text = stringResource(
+                                                if (!cookiesReady) R.string.netease_web_preparing
+                                                else R.string.netease_web_loading_qr,
+                                            ),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.textMuted,
                                         )
@@ -397,33 +429,35 @@ internal fun NeteaseWebLoginDialog(
                         .background(colors.card)
                         .border(0.5.dp, colors.borderGlass, sheetShape),
                 ) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { viewContext ->
-                            WebView(viewContext).apply {
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                CookieManager.getInstance().setAcceptCookie(true)
-                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                                webChromeClient = object : WebChromeClient() {
-                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                        pageProgress = newProgress
-                                        if (newProgress >= 85) mobilePageLoaded = true
+                    if (cookiesReady) {
+                        AndroidView(
+                            modifier = Modifier.fillMaxSize(),
+                            factory = { viewContext ->
+                                WebView(viewContext).apply {
+                                    settings.javaScriptEnabled = true
+                                    settings.domStorageEnabled = true
+                                    CookieManager.getInstance().setAcceptCookie(true)
+                                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                    webChromeClient = object : WebChromeClient() {
+                                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                            pageProgress = newProgress
+                                            if (newProgress >= 85) mobilePageLoaded = true
+                                        }
                                     }
-                                }
-                                webViewClient = object : WebViewClient() {
-                                    override fun onPageFinished(view: WebView, url: String) {
-                                        mobilePageLoaded = true
-                                        if (readMusicCookie() != null) checkLogin()
+                                    webViewClient = object : WebViewClient() {
+                                        override fun onPageFinished(view: WebView, url: String) {
+                                            mobilePageLoaded = true
+                                            if (readMusicCookie() != null) checkLogin()
+                                        }
                                     }
+                                    loadUrl("https://music.163.com/#/login")
+                                    webView = this
                                 }
-                                loadUrl("https://music.163.com/#/login")
-                                webView = this
-                            }
-                        },
-                    )
+                            },
+                        )
+                    }
                     androidx.compose.animation.AnimatedVisibility(
-                        visible = !mobilePageLoaded,
+                        visible = !cookiesReady || !mobilePageLoaded,
                         enter = fadeIn(tween(150)),
                         exit = fadeOut(tween(200)),
                     ) {
@@ -443,7 +477,10 @@ internal fun NeteaseWebLoginDialog(
                                     color = colors.primary,
                                 )
                                 Text(
-                                    text = stringResource(R.string.netease_web_loading_page),
+                                    text = stringResource(
+                                        if (!cookiesReady) R.string.netease_web_preparing
+                                        else R.string.netease_web_loading_page,
+                                    ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.textMuted,
                                 )
@@ -457,8 +494,8 @@ internal fun NeteaseWebLoginDialog(
 
     // 电脑端：React 重渲染会覆盖内联样式，登录页打开期间周期重放注入脚本。
     // 两段脚本分开执行，避免拼接后语法上连成一次函数调用导致整段中止。
-    LaunchedEffect(desktop, webView) {
-        if (!desktop) return@LaunchedEffect
+    LaunchedEffect(desktop, webView, cookiesReady) {
+        if (!desktop || !cookiesReady) return@LaunchedEffect
         while (true) {
             webView?.evaluateJavascript(DesktopSpoofScript, null)
             webView?.evaluateJavascript(DesktopLoginInjectScript) { result ->
@@ -469,7 +506,8 @@ internal fun NeteaseWebLoginDialog(
     }
 
     // 登录页是单页应用，页面不一定再次触发 onPageFinished，定时在 IO 线程轮询 Cookie。
-    LaunchedEffect(Unit) {
+    LaunchedEffect(cookiesReady) {
+        if (!cookiesReady) return@LaunchedEffect
         while (true) {
             delay(1_000)
             val cookie = withContext(Dispatchers.IO) { readMusicCookie() }

@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -42,8 +43,10 @@ import com.exodidio.tune.sync.AndroidSyncRuntime
 import com.exodidio.tune.sync.LibraryTrack
 import com.exodidio.tune.ui.components.MaterialSymbol
 import com.exodidio.tune.ui.components.MaterialSymbols
+import com.exodidio.tune.ui.components.ReportLazyListHeaderScroll
 import com.exodidio.tune.ui.components.TrackContextBottomSheetRequest
 import com.exodidio.tune.ui.components.pressScale
+import com.exodidio.tune.ui.components.rootHeaderAnchoredDuringTopOverscroll
 import com.exodidio.tune.ui.theme.LocalTuneColors
 
 /** 顶部分类入口：映射到发现广场的对应页签和分类。 */
@@ -88,8 +91,11 @@ internal fun DiscoverContent(
     val colors = LocalTuneColors.current
     val data by NeteaseRepository.discover.collectAsStateWithLifecycle()
     val loggedIn by NeteaseRepository.loggedIn.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { NeteaseRepository.loadDiscover() }
-    LaunchedEffect(loggedIn) { if (loggedIn) NeteaseRepository.loadMine() }
+    val loginGeneration by NeteaseRepository.loginGeneration.collectAsStateWithLifecycle()
+    LaunchedEffect(loginGeneration) { NeteaseRepository.loadDiscover(force = loginGeneration > 0) }
+    LaunchedEffect(loggedIn, loginGeneration) {
+        if (loggedIn) NeteaseRepository.loadMine(force = loginGeneration > 0)
+    }
 
     // 歌曲封面是后台补齐的：按 trackId 合并 store 里的最新封面，晚到也会自动出现。
     val playbackOnlyTracks by AndroidSyncRuntime.syncStore.playbackOnlyTracksFlow
@@ -105,10 +111,13 @@ internal fun DiscoverContent(
             }
         }
     }
+    ReportLazyListHeaderScroll(listState = listState, hasTitle = false)
+    val rootOverscroll = rememberOverscrollEffect()
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         state = listState,
+        overscrollEffect = rootOverscroll,
         contentPadding = PaddingValues(
             top = contentPadding.calculateTopPadding(),
             bottom = contentPadding.calculateBottomPadding(),
@@ -123,7 +132,9 @@ internal fun DiscoverContent(
                     fontWeight = FontWeight.Bold,
                 ),
                 color = colors.textMain,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
+                modifier = Modifier
+                    .rootHeaderAnchoredDuringTopOverscroll(rootOverscroll)
+                    .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
             )
         }
         item("discover_categories") {

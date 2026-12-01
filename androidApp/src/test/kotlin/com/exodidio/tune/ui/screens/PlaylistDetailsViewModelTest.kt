@@ -71,4 +71,22 @@ class PlaylistDetailsViewModelTest {
         assertEquals(listOf("a", "b", "blank1", "blank2"), deduped)
         assertEquals("", normalizedTrackDedupKey(blankA))
     }
+
+    @Test
+    fun usesPrecomputedMetadataMapsWithoutReparsingJson() {
+        val state = PlaylistDetailsUiState(
+            playlists = listOf(LibraryPlaylist(id = "mix", name = "Mix", trackIds = listOf("first", "second"), metadataJson = "{}")),
+            allTracks = listOf(first, second),
+            tracksById = mapOf("first" to first, "second" to second),
+            favoriteTrackIds = listOf("second"),
+            durationSecondsByTrackId = mapOf("first" to 61L, "second" to 3660L),
+        )
+
+        val mixResult = playlistDetailsUiStateFor(state, "mix")
+        assertEquals(3721L, mixResult.totalDurationSeconds)
+
+        val favResult = playlistDetailsUiStateFor(state, FavoritesPlaylistId)
+        assertEquals(listOf("second"), favResult.tracks.map { it.id })
+        assertEquals(3660L, favResult.totalDurationSeconds)
+    }
 }

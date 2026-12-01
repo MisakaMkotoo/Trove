@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.exodidio.tune.R
+import com.exodidio.tune.ui.navigation.zoomSharedContainer
 import com.exodidio.tune.ui.theme.LocalTuneColors
 import com.exodidio.tune.ui.theme.TuneRadii
 
@@ -46,6 +47,7 @@ fun AlbumRow(
     artworkPath: String? = null,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
+    zoomKey: String? = null,
 ) {
     val colors = LocalTuneColors.current
     val reduceMotion = LocalReduceMotion.current
@@ -79,6 +81,7 @@ fun AlbumRow(
         Box(
             modifier = Modifier
                 .size(48.dp)
+                .zoomSharedContainer(zoomKey, clipShape = RoundedCornerShape(TuneRadii.ListArtwork))
                 .clip(RoundedCornerShape(TuneRadii.ListArtwork))
                 .background(colors.glassElevated)
                 .border(0.5.dp, colors.borderGlass, RoundedCornerShape(TuneRadii.ListArtwork)),

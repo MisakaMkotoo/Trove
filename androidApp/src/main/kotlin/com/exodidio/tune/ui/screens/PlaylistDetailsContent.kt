@@ -8,8 +8,12 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,16 +23,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -38,6 +49,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.chrisbanes.haze.HazeState
@@ -45,8 +57,10 @@ import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import com.exodidio.tune.R
 import com.exodidio.tune.library.SmartPlaylistSpec
-import com.exodidio.tune.ui.components.ArtworkHeroBackdrop
+import com.exodidio.tune.sync.LibraryTrack
+import com.exodidio.tune.ui.components.ContextActionMenu
 import com.exodidio.tune.ui.components.DetailHero
+import com.exodidio.tune.ui.navigation.rememberDetailsBodyFadeAlpha
 import com.exodidio.tune.ui.components.HeroCard
 import com.exodidio.tune.ui.components.LibraryTextFilter
 import com.exodidio.tune.ui.components.LibraryTextFilterSlot
@@ -56,21 +70,32 @@ import com.exodidio.tune.ui.components.MaterialSymbols
 import com.exodidio.tune.ui.components.MaterialSymbol
 import com.exodidio.tune.ui.components.MultiSelectActionBar
 import com.exodidio.tune.ui.components.MultiSelectCheckBadge
-import com.exodidio.tune.ui.components.MultiSelectSelectionHeader
+import com.exodidio.tune.ui.components.PageTopBarOverride
 import com.exodidio.tune.ui.components.PlaylistArtwork
+import com.exodidio.tune.ui.components.ProvidePageTopBar
+import com.exodidio.tune.ui.components.buildBatchPageTopBarOverride
+import com.exodidio.tune.ui.components.SolidThemeHeroBackdrop
 import com.exodidio.tune.ui.components.TrackRow
 import com.exodidio.tune.ui.components.TrackContextMenu
 import com.exodidio.tune.ui.components.TrackContextMenuActions
 import com.exodidio.tune.ui.components.TrackContextArtist
 import com.exodidio.tune.ui.components.TrackContextBottomSheetRequest
-import com.exodidio.tune.ui.components.PlaylistContextMenu
+import com.exodidio.tune.ui.components.TrackMenuAnchorCoordinates
+import com.exodidio.tune.ui.components.TrackRowMenuOrigin
+import com.exodidio.tune.ui.components.ReportLazyListHeaderScroll
 import com.exodidio.tune.ui.components.TuneDialog
+import com.exodidio.tune.ui.components.TuneHeaderActionItem
+import com.exodidio.tune.ui.components.TuneHeaderPrimaryMenuSpec
 import com.exodidio.tune.ui.components.TunePillButtonVariant
+import com.exodidio.tune.ui.components.TuneTopBarActionsSpec
+import com.exodidio.tune.ui.components.playlistContextMenuEntries
+import com.exodidio.tune.ui.components.rememberArtworkDominantColor
 import com.exodidio.tune.ui.components.rememberPullDownFilterState
 import com.exodidio.tune.ui.components.trackInfoArtworkSize
-import com.exodidio.tune.ui.components.tuneLiquidGlassBackground
+import com.exodidio.tune.ui.components.trackMenuAnchor
 import com.exodidio.tune.player.PlaybackQueueSnapshot
 import com.exodidio.tune.ui.theme.LocalTuneColors
+import com.exodidio.tune.ui.theme.PlaylistTintedContainer
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.ReorderableCollectionItemScope
 import sh.calvin.reorderable.rememberReorderableLazyListState
@@ -114,15 +139,24 @@ internal fun PlaylistDetailsContent(
         )
         return
     }
+    val heroColor = rememberArtworkDominantColor(artworkPaths = uiState.artworkPaths)
+    // 只上报已取到的颜色：null 会清掉上一轮染色，造成“底色先有再闪掉再恢复”。
+    LaunchedEffect(heroColor) {
+        heroColor?.let(onHeroColorChanged)
+    }
+    PlaylistTintedContainer(heroColor = heroColor) {
     val colors = LocalTuneColors.current
     val isSmart = uiState.smartSpec != null
     var contextTrack by remember(playlist.id) { mutableStateOf<String?>(null) }
-    var playlistMenuExpanded by remember(playlist.id) { mutableStateOf(false) }
+    var activeMenuTrack by remember(playlist.id) { mutableStateOf<LibraryTrack?>(null) }
+    var contextAnchorBounds by remember(playlist.id) { mutableStateOf<Rect?>(null) }
     var showPlaylistEditor by remember(playlist.id) { mutableStateOf(false) }
     var showDeleteConfirmation by remember(playlist.id) { mutableStateOf(false) }
-    var isReordering by remember(playlist.id) { mutableStateOf(false) }
-    var multiSelectMode by remember(playlist.id) { mutableStateOf(false) }
-    var selectedTrackIds by remember(playlist.id) { mutableStateOf<Set<String>>(emptySet()) }
+    val pageStateViewModel: LocalPlaylistStateViewModel =
+        viewModel(key = "local-playlist-state:${playlist.id}")
+    var isReordering by pageStateViewModel.isReordering
+    var multiSelectMode by pageStateViewModel.multiSelectMode
+    var selectedTrackIds by pageStateViewModel.selectedTrackIds
     var filterQuery by rememberSaveable(playlist.id) { mutableStateOf("") }
     var orderedTrackIds by remember(playlist.id) { mutableStateOf(uiState.tracks.map { it.id }) }
     var draggedTrackId by remember { mutableStateOf<String?>(null) }
@@ -131,6 +165,7 @@ internal fun PlaylistDetailsContent(
     val latestOnTrackMove = rememberUpdatedState(onTrackMove)
     val haptics = LocalHapticFeedback.current
     val listState = rememberLazyListState()
+    ReportLazyListHeaderScroll(listState = listState, hasTitle = false)
     val pullDownFilterState = rememberPullDownFilterState(
         listState = listState,
         filterKey = "playlist-details:${playlist.id}",
@@ -145,7 +180,7 @@ internal fun PlaylistDetailsContent(
     }
     val context = LocalContext.current
     val count = pluralStringResource(R.plurals.playlist_details_track_count, uiState.tracks.size, uiState.tracks.size)
-    val totalDurationSeconds = remember(uiState.tracks) { playlistTotalDurationSeconds(uiState.tracks) }
+    val totalDurationSeconds = uiState.totalDurationSeconds ?: remember(uiState.tracks) { playlistTotalDurationSeconds(uiState.tracks) }
     val dayFormat = stringResource(R.string.playlist_duration_day, 987654)
     val hourFormat = stringResource(R.string.playlist_duration_hour, 987654)
     val minuteFormat = stringResource(R.string.playlist_duration_minute, 987654)
@@ -192,15 +227,124 @@ internal fun PlaylistDetailsContent(
     val batchHost = LocalBatchChromeHost.current
     val batchId = remember(playlist.id) { Any() }
     val listHazeState = if (batchHost == null && hazeState != null) rememberHazeState() else null
-    val latestTrackIds by rememberUpdatedState(trackIds)
-    val latestOnPlaylistPlayNext by rememberUpdatedState(onPlaylistPlayNext)
-    val latestOnTrackRemoveFromPlaylist by rememberUpdatedState(onTrackRemoveFromPlaylist)
-    val latestOnTrackContextBottomSheet by rememberUpdatedState(onTrackContextBottomSheet)
-    val batchHeroTopExtra by animateDpAsState(
-        targetValue = if (multiSelectMode) 56.dp else 0.dp,
-        animationSpec = tween(260, easing = FastOutSlowInEasing),
-        label = "playlist-batch-top-padding",
+    val latestTrackIds = rememberUpdatedState(trackIds)
+    val latestOnPlaylistPlayNext = rememberUpdatedState(onPlaylistPlayNext)
+    val latestOnPlaylistAddToQueue = rememberUpdatedState(onPlaylistAddToQueue)
+    val latestOnTrackRemoveFromPlaylist = rememberUpdatedState(onTrackRemoveFromPlaylist)
+    val latestOnTrackContextBottomSheet = rememberUpdatedState(onTrackContextBottomSheet)
+    val latestOnExportM3u = rememberUpdatedState(onExportM3u)
+    val latestOnPlaylistDeduplicate = rememberUpdatedState(onPlaylistDeduplicate)
+    val moreLabel = stringResource(R.string.album_row_more_options)
+    val reorderDoneLabel = stringResource(R.string.playlist_reorder_done)
+    val batchEnterLabel = stringResource(R.string.batch_select_enter)
+    val dedupDoneTemplate = stringResource(R.string.playlist_deduplicate_done, 987654)
+    val dedupNoneMsg = stringResource(R.string.playlist_deduplicate_none)
+    val batchTitle = stringResource(R.string.batch_select_count, selectedTrackIds.size)
+    val allTracksSelected = trackIds.isNotEmpty() && selectedTrackIds.size == trackIds.size
+    val batchSelectAllLabel = stringResource(
+        if (allTracksSelected) R.string.batch_select_none else R.string.batch_select_all,
     )
+    val batchDoneLabel = stringResource(R.string.batch_select_exit)
+    val topBarSignature = when {
+        multiSelectMode -> listOf("batch", batchTitle, allTracksSelected, colors.primary.value)
+        isReordering -> listOf("reorder", playlist.id, reorderDoneLabel)
+        else -> listOf("normal", playlist.id, trackIds.isNotEmpty(), isSmart, moreLabel, batchEnterLabel)
+    }
+    ProvidePageTopBar(
+        enabled = true,
+        signature = topBarSignature,
+    ) {
+        when {
+            multiSelectMode -> buildBatchPageTopBarOverride(
+                title = batchTitle,
+                allSelected = allTracksSelected,
+                selectAllLabel = batchSelectAllLabel,
+                doneLabel = batchDoneLabel,
+                primaryColor = colors.primary,
+                onToggleSelectAll = {
+                    val allIds = latestTrackIds.value
+                    selectedTrackIds = if (selectedTrackIds.size == allIds.size) emptySet() else allIds.toSet()
+                },
+                onExit = {
+                    multiSelectMode = false
+                    selectedTrackIds = emptySet()
+                },
+            )
+            isReordering -> PageTopBarOverride(
+                actionsSpec = TuneTopBarActionsSpec(
+                    primaryAction = TuneHeaderActionItem(
+                        id = "playlist-reorder-done",
+                        symbol = MaterialSymbols.Check,
+                        label = reorderDoneLabel,
+                        onClick = { isReordering = false },
+                    ),
+                ),
+            )
+            else -> {
+                val moreMenu = TuneHeaderPrimaryMenuSpec(
+                    key = "playlist-menu:${playlist.id}",
+                    width = 220.dp,
+                    offset = DpOffset(x = (-8).dp, y = 8.dp),
+                    shape = RoundedCornerShape(28.dp),
+                ) { dismiss ->
+                    val currentIds = latestTrackIds.value
+                    ContextActionMenu(
+                        entries = playlistContextMenuEntries(
+                            playlistId = playlist.id,
+                            trackIds = currentIds,
+                            onPlayNext = latestOnPlaylistPlayNext.value,
+                            onAddToQueue = latestOnPlaylistAddToQueue.value,
+                            onReorder = { isReordering = true },
+                            onEdit = { showPlaylistEditor = true },
+                            onDelete = { showDeleteConfirmation = true },
+                            onExportM3u = latestOnExportM3u.value,
+                            onDeduplicate = {
+                                val removed = latestOnPlaylistDeduplicate.value(playlist.id)
+                                val msg = if (removed > 0) {
+                                    dedupDoneTemplate.replace("987654", removed.toString())
+                                } else {
+                                    dedupNoneMsg
+                                }
+                                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                            },
+                            showReorder = !isSmart,
+                            showDeduplicate = !isSmart && playlist.id != FavoritesPlaylistId && currentIds.size > 1,
+                            onMultiSelect = null,
+                            onDismiss = dismiss,
+                        ),
+                    )
+                }
+                PageTopBarOverride(
+                    actionsSpec = TuneTopBarActionsSpec(
+                        capsuleActions = buildList {
+                            // 批量管理按钮常驻：不随曲目加载状态出现/消失。
+                            add(
+                                TuneHeaderActionItem(
+                                    id = "playlist-batch",
+                                    symbol = MaterialSymbols.Checklist,
+                                    label = batchEnterLabel,
+                                    onClick = {
+                                        isReordering = false
+                                        multiSelectMode = true
+                                        selectedTrackIds = emptySet()
+                                    },
+                                ),
+                            )
+                            add(
+                                TuneHeaderActionItem(
+                                    id = "playlist-more",
+                                    symbol = MaterialSymbols.MoreVert,
+                                    label = moreLabel,
+                                    menu = moreMenu,
+                                    onClick = {},
+                                ),
+                            )
+                        },
+                    ),
+                )
+            }
+        }
+    }
     if (batchHost != null) {
         DisposableEffect(batchHost, batchId) {
             onDispose { batchHost.dismiss(batchId) }
@@ -209,21 +353,7 @@ internal fun PlaylistDetailsContent(
             if (multiSelectMode) {
                 batchHost.show(
                     id = batchId,
-                    topContent = {
-                        val allIds = latestTrackIds
-                        val currentSelected = selectedTrackIds
-                        MultiSelectSelectionHeader(
-                            selectedCount = currentSelected.size,
-                            allSelected = allIds.isNotEmpty() && currentSelected.size == allIds.size,
-                            onToggleSelectAll = {
-                                selectedTrackIds = if (currentSelected.size == allIds.size) emptySet() else allIds.toSet()
-                            },
-                            onExit = {
-                                multiSelectMode = false
-                                selectedTrackIds = emptySet()
-                            },
-                        )
-                    },
+                    topContent = null,
                     bottomContent = {
                         val currentSelected = selectedTrackIds
                         val selectedIds = latestOrderedTrackIds.value.filter { it in currentSelected }
@@ -235,7 +365,7 @@ internal fun PlaylistDetailsContent(
                             selectedCount = selectedIds.size,
                             onPlayNext = {
                                 if (selectedIds.isNotEmpty()) {
-                                    latestOnPlaylistPlayNext(selectedIds)
+                                    latestOnPlaylistPlayNext.value(selectedIds)
                                     android.widget.Toast.makeText(context, addedToast, android.widget.Toast.LENGTH_SHORT).show()
                                     multiSelectMode = false
                                     selectedTrackIds = emptySet()
@@ -243,7 +373,7 @@ internal fun PlaylistDetailsContent(
                             },
                             onAddToPlaylist = {
                                 if (selectedIds.isNotEmpty()) {
-                                    latestOnTrackContextBottomSheet(
+                                    latestOnTrackContextBottomSheet.value(
                                         TrackContextBottomSheetRequest.Playlist(
                                             trackIds = selectedIds,
                                             addOnly = true,
@@ -254,7 +384,7 @@ internal fun PlaylistDetailsContent(
                             onRemove = if (!isSmart && playlist.id != FavoritesPlaylistId) {
                                 {
                                     if (selectedIds.isNotEmpty()) {
-                                        selectedIds.forEach(latestOnTrackRemoveFromPlaylist)
+                                        selectedIds.forEach(latestOnTrackRemoveFromPlaylist.value)
                                         android.widget.Toast.makeText(context, removedToast, android.widget.Toast.LENGTH_SHORT).show()
                                         multiSelectMode = false
                                         selectedTrackIds = emptySet()
@@ -271,7 +401,7 @@ internal fun PlaylistDetailsContent(
             }
         }
     }
-    Box(modifier.fillMaxSize().nestedScroll(pullDownFilterState.scrollConnection)) {
+    Box(modifier.fillMaxSize().background(colors.background).nestedScroll(pullDownFilterState.scrollConnection)) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -280,97 +410,68 @@ internal fun PlaylistDetailsContent(
                     else Modifier.background(colors.background).hazeSource(listHazeState),
                 ),
         ) {
+        val heroOverscroll = rememberOverscrollEffect()
+        // Hero 由共享元素缩放进场；列表主体不参与共享，进入页面时自己淡入。
+        val bodyFadeAlpha = rememberDetailsBodyFadeAlpha()
         LazyColumn(
             Modifier.fillMaxSize(),
             state = listState,
             contentPadding = PaddingValues(
                 bottom = contentPadding.calculateBottomPadding() + if (batchHost == null && multiSelectMode) 84.dp else 0.dp,
             ),
+            overscrollEffect = heroOverscroll,
         ) {
-            item("hero") {
-                ArtworkHeroBackdrop(uiState.artworkPaths.firstOrNull(), Modifier.fillMaxWidth(), onHeroColorChanged, reduceTransparency = reduceTransparency) {
-                    DetailHero(
-                        title = name,
-                        metadata = stringResource(R.string.playlist_details_metadata, count, duration),
-                        playLabel = stringResource(R.string.player_play),
-                        shuffleLabel = stringResource(R.string.player_shuffle),
-                        moreLabel = stringResource(
-                            when {
-                                isReordering -> R.string.playlist_reorder_done
-                                multiSelectMode -> R.string.batch_select_exit
-                                else -> R.string.album_row_more_options
-                            },
-                        ),
-                        moreSymbol = if (isReordering || multiSelectMode) MaterialSymbols.Check else MaterialSymbols.MoreVert,
-                        modifier = Modifier.fillMaxWidth().padding(
-                            start = 24.dp,
-                            top = contentPadding.calculateTopPadding() + batchHeroTopExtra,
-                            end = 24.dp,
-                            bottom = 20.dp,
-                        ),
-                        artworkSize = trackInfoArtworkSize,
-                        reduceTransparency = reduceTransparency,
-                        fallbackSymbol = if (playlist.id == FavoritesPlaylistId) MaterialSymbols.Library else MaterialSymbols.QueueMusic,
-                        artworkContent = {
-                            PlaylistArtwork(playlist.id, uiState.artworkPaths, size = trackInfoArtworkSize)
-                        },
-                        onPlayClick = onPlay,
-                        onShuffleClick = onShuffle,
-                        onMoreClick = {
-                            when {
-                                isReordering -> isReordering = false
-                                multiSelectMode -> {
-                                    multiSelectMode = false
-                                    selectedTrackIds = emptySet()
-                                }
-                                else -> playlistMenuExpanded = true
+            item("hero", contentType = "playlist-hero") {
+                SolidThemeHeroBackdrop(
+                    Modifier.fillMaxWidth(),
+                    overscrollEffect = heroOverscroll,
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Spacer(modifier = Modifier.height(contentPadding.calculateTopPadding()))
+                        if (!isReordering) {
+                            LibraryTextFilterSlot(state = pullDownFilterState) { showPlaceholder ->
+                                LibraryTextFilter(
+                                    value = filterQuery,
+                                    onValueChange = { filterQuery = it },
+                                    placeholder = stringResource(R.string.filter_placeholder_search),
+                                    showPlaceholderAndLeadingSymbol = showPlaceholder,
+                                )
                             }
-                        },
-                        moreAction = { action ->
-                            val dedupDoneTemplate = stringResource(R.string.playlist_deduplicate_done, 987654)
-                            val dedupNoneMsg = stringResource(R.string.playlist_deduplicate_none)
-                            if (isReordering || multiSelectMode) action()
-                            else PlaylistContextMenu(
-                                playlistId = playlist.id,
-                                trackIds = trackIds,
-                                expanded = playlistMenuExpanded,
-                                onDismiss = { playlistMenuExpanded = false },
-                                hazeState = hazeState,
-                                showReorder = !isSmart,
-                                showDeduplicate = !isSmart && playlist.id != FavoritesPlaylistId && trackIds.size > 1,
-                                onPlayNext = onPlaylistPlayNext,
-                                onAddToQueue = onPlaylistAddToQueue,
-                                onMultiSelect = {
-                                    multiSelectMode = true
-                                    selectedTrackIds = emptySet()
-                                },
-                                onReorder = { isReordering = true },
-                                onEdit = { showPlaylistEditor = true },
-                                onExportM3u = onExportM3u,
-                                onDeduplicate = {
-                                    val removed = onPlaylistDeduplicate(playlist.id)
-                                    val msg = if (removed > 0) {
-                                        dedupDoneTemplate.replace("987654", removed.toString())
-                                    } else {
-                                        dedupNoneMsg
-                                    }
-                                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
-                                },
-                                onDelete = { showDeleteConfirmation = true },
-                                anchor = action,
-                            )
-                        },
-                    )
-                }
-            }
-            if (!isReordering) {
-                item(key = "playlist-text-filter", contentType = "playlist-text-filter") {
-                    LibraryTextFilterSlot(state = pullDownFilterState) { showPlaceholder ->
-                        LibraryTextFilter(
-                            value = filterQuery,
-                            onValueChange = { filterQuery = it },
-                            placeholder = stringResource(R.string.filter_placeholder_search),
-                            showPlaceholderAndLeadingSymbol = showPlaceholder,
+                        }
+                        DetailHero(
+                            title = name,
+                            metadata = stringResource(R.string.playlist_details_metadata, count, duration),
+                            playLabel = stringResource(R.string.player_play),
+                            shuffleLabel = stringResource(R.string.player_shuffle),
+                            moreLabel = moreLabel,
+                            modifier = Modifier.fillMaxWidth().padding(
+                                start = 24.dp,
+                                top = 0.dp,
+                                end = 24.dp,
+                                bottom = 20.dp,
+                            ),
+                            artworkSize = trackInfoArtworkSize,
+                            reduceTransparency = reduceTransparency,
+                            fallbackSymbol = if (playlist.id == FavoritesPlaylistId) MaterialSymbols.Library else MaterialSymbols.QueueMusic,
+                            artworkContent = {
+                                PlaylistArtwork(playlist.id, uiState.artworkPaths, size = trackInfoArtworkSize)
+                            },
+                            enableCardInspect = true,
+                            inspectArtworkContent = {
+                                PlaylistArtwork(
+                                    playlistId = playlist.id,
+                                    artworkPaths = uiState.artworkPaths,
+                                    size = trackInfoArtworkSize,
+                                    fillSize = true,
+                                    minTargetPx = 960,
+                                    showChrome = false,
+                                )
+                            },
+                            showMoreAction = false,
+                            onPlayClick = onPlay,
+                            onShuffleClick = onShuffle,
+                            zoomKey = "playlist-cover:${playlist.id}",
+                            identity = playlist.id,
                         )
                     }
                 }
@@ -387,6 +488,7 @@ internal fun PlaylistDetailsContent(
             }
             items(visibleTrackIds, key = { it }, contentType = { "playlist_track" }) { trackId ->
                 val track = tracksById[trackId] ?: return@items
+                Box(Modifier.fillMaxWidth().graphicsLayer { alpha = bodyFadeAlpha.value }) {
                 Box(Modifier.fillMaxWidth().padding(start = 76.dp, end = 16.dp).height(1.dp).background(colors.borderGlass).testTag(PlaylistTrackDividerTag))
                 if (isReordering) {
                     ReorderableItem(reorderableState, key = trackId) { isDragging ->
@@ -401,15 +503,10 @@ internal fun PlaylistDetailsContent(
                             moreButtonWidth = 38.dp,
                             modifier = Modifier.fillMaxWidth().then(
                                 if (isDragging) {
-                                    if (reduceTransparency) Modifier.background(colors.glassOpaque).border(0.5.dp, colors.borderGlass)
-                                    else Modifier.tuneLiquidGlassBackground(
-                                        hazeState = hazeState,
-                                        colors = colors,
-                                        shape = androidx.compose.ui.graphics.RectangleShape,
-                                        hazeBlurRadius = 30.dp,
-                                        glassTint = colors.glassElevated,
-                                        enableLens = false,
-                                    ).border(0.5.dp, colors.borderGlass)
+                                    // 拖拽行不能用 backdrop 玻璃：行本身在被捕获的页面图层里，
+                                    // 绘制祖先层会构成 RenderNode 自引用（RenderThread 栈溢出崩溃）。
+                                    Modifier.background(if (reduceTransparency) colors.glassOpaque else colors.glassElevated)
+                                        .border(0.5.dp, colors.borderGlass)
                                 } else Modifier,
                             ),
                             trailingContent = {
@@ -466,54 +563,47 @@ internal fun PlaylistDetailsContent(
                         },
                     )
                 } else {
-                    TrackContextMenu(
-                        track = track,
-                        expanded = contextTrack == track.id,
-                        onDismiss = { if (contextTrack == track.id) contextTrack = null },
-                        actions = TrackContextMenuActions(removeFromPlaylist = !isSmart && playlist.id != FavoritesPlaylistId),
-                        hazeState = hazeState,
-                        playbackQueue = playbackQueue,
-                        onPlayNext = { onTrackPlayNext(it.id) },
-                        onAddToQueue = { onTrackAddToQueue(it.id) },
-                        onFavoriteChange = { item, favorite -> onTrackFavoriteToggle(item.id, favorite) },
-                        onGoToArtist = onTrackArtistClick,
-                        onRemoveFromPlaylist = { onTrackRemoveFromPlaylist(it.id) },
-                        onBottomSheetRequested = onTrackContextBottomSheet,
+                    val anchorHolder = remember(track.id) { TrackMenuAnchorCoordinates() }
+                    // 每行独立的来源记录，避免多行共享导致锚点串行。
+                    val rowMenuOrigin = remember(track.id) { TrackRowMenuOrigin() }
+                    val openMenu = remember(track, anchorHolder, rowMenuOrigin) {
+                        {
+                            contextAnchorBounds = if (rowMenuOrigin.openedFromMore) {
+                                rowMenuOrigin.moreButtonBounds ?: anchorHolder.boundsInRoot()
+                            } else {
+                                anchorHolder.boundsInRoot()
+                            }
+                            activeMenuTrack = track
+                            contextTrack = track.id
+                        }
+                    }
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        com.exodidio.tune.ui.components.LocalTrackRowMenuOrigin provides rowMenuOrigin,
                     ) {
                         TrackRow(
-                            title = track.title, artist = track.artists, artworkPath = track.artworkPath,
+                            title = track.title,
+                            artist = track.artists,
+                            artworkPath = track.artworkPath,
                             contentPadding = appleRowPadding,
                             artworkCornerRadius = 4.dp,
                             titleStyle = appleTitleStyle,
                             artistStyle = appleArtistStyle,
                             moreButtonWidth = 38.dp,
-                            modifier = Modifier.fillMaxWidth(), onClick = { onTrackClick(track.id) },
-                            onMoreClick = { contextTrack = track.id }, onLongClick = { contextTrack = track.id },
+                            modifier = Modifier.fillMaxWidth().trackMenuAnchor(anchorHolder),
+                            onClick = { onTrackClick(track.id) },
+                            onMoreClick = openMenu,
+                            onLongClick = openMenu,
                         )
                     }
                 }
                 if (trackId == visibleTrackIds.lastOrNull()) {
                     Box(Modifier.fillMaxWidth().padding(start = 76.dp, end = 16.dp).height(1.dp).background(colors.borderGlass).testTag(PlaylistTrackDividerTag))
                 }
+                }
             }
         }
         }
         if (batchHost == null && multiSelectMode) {
-            MultiSelectSelectionHeader(
-                selectedCount = selectedTrackIds.size,
-                allSelected = trackIds.isNotEmpty() && selectedTrackIds.size == trackIds.size,
-                onToggleSelectAll = {
-                    selectedTrackIds = if (selectedTrackIds.size == trackIds.size) emptySet() else trackIds.toSet()
-                },
-                onExit = {
-                    multiSelectMode = false
-                    selectedTrackIds = emptySet()
-                },
-                hazeState = listHazeState,
-                modifier = Modifier
-                    .align(androidx.compose.ui.Alignment.TopCenter)
-                    .padding(start = 16.dp, top = contentPadding.calculateTopPadding() + 4.dp, end = 16.dp),
-            )
             val selectedIds = remember(selectedTrackIds, orderedTrackIds) {
                 orderedTrackIds.filter { it in selectedTrackIds }
             }
@@ -591,6 +681,25 @@ internal fun PlaylistDetailsContent(
             onConfirm = { onPlaylistDelete(playlist.id); showDeleteConfirmation = false },
             confirmVariant = TunePillButtonVariant.Destructive,
         )
+    }
+    activeMenuTrack?.let { menuTrack ->
+        val resolvedMenuTrack = tracksById[menuTrack.id] ?: menuTrack
+        TrackContextMenu(
+            track = resolvedMenuTrack,
+            expanded = contextTrack == resolvedMenuTrack.id,
+            onDismiss = { if (contextTrack == resolvedMenuTrack.id) contextTrack = null },
+            actions = TrackContextMenuActions(removeFromPlaylist = !isSmart && playlist.id != FavoritesPlaylistId),
+            hazeState = hazeState,
+            playbackQueue = playbackQueue,
+            onPlayNext = { onTrackPlayNext(it.id) },
+            onAddToQueue = { onTrackAddToQueue(it.id) },
+            onFavoriteChange = { item, favorite -> onTrackFavoriteToggle(item.id, favorite) },
+            onGoToArtist = onTrackArtistClick,
+            onRemoveFromPlaylist = { onTrackRemoveFromPlaylist(it.id) },
+            onBottomSheetRequested = onTrackContextBottomSheet,
+            anchorBoundsInRoot = contextAnchorBounds,
+        )
+    }
     }
 }
 

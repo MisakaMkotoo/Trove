@@ -45,6 +45,8 @@ private val ControlStyleKey = stringPreferencesKey("control_style")
 private val LiquidGlassBlurDpKey = floatPreferencesKey("liquid_glass_blur_dp")
 private val AccentColorKey = stringPreferencesKey("accent_color")
 private val MergeMineAndLibraryKey = booleanPreferencesKey("merge_mine_and_library")
+/** 首页「专属精选推荐」卡片的模糊风格：平滑（默认）或像素风。 */
+private val FeaturedCardStyleKey = stringPreferencesKey("featured_card_style")
 
 internal const val DefaultLiquidGlassBlurDp = 14f
 internal const val MinLiquidGlassBlurDp = 0f
@@ -65,7 +67,7 @@ enum class ThemeAccentColor(
 
     companion object {
         fun fromStorage(value: String?): ThemeAccentColor =
-            entries.firstOrNull { it.storageValue == value } ?: Red
+            entries.firstOrNull { it.storageValue == value } ?: Blue
     }
 }
 
@@ -108,18 +110,29 @@ enum class IconStyle(val storageValue: String, val labelRes: Int) {
 
     companion object {
         fun fromStorage(value: String?): IconStyle =
-            entries.firstOrNull { it.storageValue == value } ?: Material
+            entries.firstOrNull { it.storageValue == value } ?: Apple
     }
 }
 
 enum class ControlStyle(val storageValue: String, val labelRes: Int) {
-    Frosted("frosted", com.exodidio.tune.R.string.appearance_control_style_frosted),
     LiquidGlass("liquid_glass", com.exodidio.tune.R.string.appearance_control_style_liquid_glass),
+    Frosted("frosted", com.exodidio.tune.R.string.appearance_control_style_frosted),
     ;
 
     companion object {
         fun fromStorage(value: String?): ControlStyle =
-            entries.firstOrNull { it.storageValue == value } ?: Frosted
+            entries.firstOrNull { it.storageValue == value } ?: LiquidGlass
+    }
+}
+
+enum class FeaturedCardStyle(val storageValue: String, val labelRes: Int) {
+    Smooth("smooth", com.exodidio.tune.R.string.appearance_featured_card_style_smooth),
+    Pixel("pixel", com.exodidio.tune.R.string.appearance_featured_card_style_pixel),
+    ;
+
+    companion object {
+        fun fromStorage(value: String?): FeaturedCardStyle =
+            entries.firstOrNull { it.storageValue == value } ?: Pixel
     }
 }
 
@@ -142,6 +155,7 @@ interface ThemeModeStore {
     val liquidGlassBlurDp: Flow<Float>
     val accentColor: Flow<ThemeAccentColor>
     val mergeMineAndLibrary: Flow<Boolean>
+    val featuredCardStyle: Flow<FeaturedCardStyle>
 
     suspend fun setThemeMode(themeMode: ThemeMode)
     suspend fun setReduceTransparency(enabled: Boolean)
@@ -161,6 +175,7 @@ interface ThemeModeStore {
     suspend fun setLiquidGlassBlurDp(blurDp: Float)
     suspend fun setAccentColor(accentColor: ThemeAccentColor)
     suspend fun setMergeMineAndLibrary(enabled: Boolean)
+    suspend fun setFeaturedCardStyle(style: FeaturedCardStyle)
 }
 
 class ThemePreferences(
@@ -246,7 +261,11 @@ class ThemePreferences(
     }
 
     override val mergeMineAndLibrary: Flow<Boolean> = context.themeDataStore.data.map { preferences ->
-        preferences[MergeMineAndLibraryKey] ?: false
+        preferences[MergeMineAndLibraryKey] ?: true
+    }
+
+    override val featuredCardStyle: Flow<FeaturedCardStyle> = context.themeDataStore.data.map { preferences ->
+        FeaturedCardStyle.fromStorage(preferences[FeaturedCardStyleKey])
     }
 
     override suspend fun setThemeMode(themeMode: ThemeMode) {
@@ -345,6 +364,10 @@ class ThemePreferences(
 
     override suspend fun setMergeMineAndLibrary(enabled: Boolean) {
         context.themeDataStore.edit { preferences -> preferences[MergeMineAndLibraryKey] = enabled }
+    }
+
+    override suspend fun setFeaturedCardStyle(style: FeaturedCardStyle) {
+        context.themeDataStore.edit { preferences -> preferences[FeaturedCardStyleKey] = style.storageValue }
     }
 }
 

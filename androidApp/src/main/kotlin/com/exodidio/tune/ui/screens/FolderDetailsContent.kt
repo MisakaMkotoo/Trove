@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,6 +27,7 @@ import com.exodidio.tune.ui.components.GenreContextMenu
 import com.exodidio.tune.ui.components.HeroCard
 import com.exodidio.tune.ui.components.InsetListDivider
 import com.exodidio.tune.ui.components.MaterialSymbols
+import com.exodidio.tune.ui.components.ReportLazyListHeaderScroll
 import com.exodidio.tune.ui.components.TrackContextArtist
 import com.exodidio.tune.ui.components.TrackContextBottomSheetRequest
 import com.exodidio.tune.ui.components.TrackContextMenu
@@ -54,6 +56,7 @@ internal fun FolderDetailsContent(
     onFolderAddToQueue: (List<String>) -> Unit = {},
     onTrackContextBottomSheet: (TrackContextBottomSheetRequest) -> Unit = {},
 ) {
+    ReportLazyListHeaderScroll(listState = listState, hasTitle = false)
     val folder = uiState.folder
     if (folder == null || uiState.tracks.isEmpty()) {
         HeroCard(
@@ -73,10 +76,12 @@ internal fun FolderDetailsContent(
         uiState.tracks.size,
         uiState.tracks.size,
     )
+    val heroOverscroll = rememberOverscrollEffect()
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         state = listState,
         contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()),
+        overscrollEffect = heroOverscroll,
     ) {
         item(key = "hero") {
             ArtworkHeroBackdrop(
@@ -84,6 +89,7 @@ internal fun FolderDetailsContent(
                 modifier = Modifier.fillMaxWidth(),
                 onDominantColorChanged = onHeroColorChanged,
                 reduceTransparency = reduceTransparency,
+                overscrollEffect = heroOverscroll,
             ) {
                 GenreContextMenu(
                     trackIds = uiState.tracks.map { it.id },

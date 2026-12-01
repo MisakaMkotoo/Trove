@@ -20,6 +20,7 @@ material3 = "1.11.0-alpha07"
 datastore = "1.1.7"
 androidx-documentfile = "1.0.1"
 palette = "1.0.0"
+profileinstaller = "1.4.1"
 haze = "2.0.0-alpha03"
 serialization = "1.9.0"
 reorderable = "3.1.0"
@@ -65,9 +66,11 @@ haze-blur = { module = "dev.chrisbanes.haze:haze-blur", version.ref = "haze" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
 reorderable = { module = "sh.calvin.reorderable:reorderable", version.ref = "reorderable" }
 androidx-palette = { module = "androidx.palette:palette-ktx", version.ref = "palette" }
+androidx-profileinstaller = { module = "androidx.profileinstaller:profileinstaller", version.ref = "profileinstaller" }
 androidx-media3-datasource = { module = "androidx.media3:media3-datasource", version.ref = "media3" }
 androidx-media3-database = { module = "androidx.media3:media3-database", version.ref = "media3" }
 coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" }
+coil-gif = { module = "io.coil-kt.coil3:coil-gif", version.ref = "coil" }
 coil-network-okhttp = { module = "io.coil-kt.coil3:coil-network-okhttp", version.ref = "coil" }
 hyper-focus-api = { module = "com.xzakota.hyper.notification:focus-api", version.ref = "hyperFocus" }
 lyricon-provider = { module = "io.github.proify.lyricon:provider", version.ref = "lyricon" }

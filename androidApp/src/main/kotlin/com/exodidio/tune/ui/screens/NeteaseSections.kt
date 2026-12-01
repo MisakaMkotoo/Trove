@@ -58,6 +58,8 @@ import com.exodidio.tune.netease.NeteaseRepository
 import com.exodidio.tune.netease.RADAR_DISPLAY_NAME
 import com.exodidio.tune.player.PlaybackQueueSnapshot
 import com.exodidio.tune.sync.LibraryTrack
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.exodidio.tune.ui.components.AnchoredPopupMenu
 import com.exodidio.tune.ui.components.ContextActionMenu
 import com.exodidio.tune.ui.components.ContextActionMenuEntry
@@ -69,6 +71,7 @@ import com.exodidio.tune.ui.components.TrackContextMenu
 import com.exodidio.tune.ui.components.TrackContextMenuActions
 import com.exodidio.tune.ui.components.TrackRow
 import com.exodidio.tune.ui.theme.LocalTuneColors
+import com.exodidio.tune.ui.theme.TuneRadii
 import dev.chrisbanes.haze.HazeState
 import kotlinx.coroutines.launch
 
@@ -217,7 +220,7 @@ internal fun NeteasePlaylistCardRow(
                         artworkPath = playlist.coverPath,
                         artworkUrl = playlist.coverUrl,
                         fallbackSymbol = MaterialSymbols.QueueMusic,
-                        artworkShape = RoundedCornerShape(7.dp),
+                        artworkShape = RoundedCornerShape(percent = TuneRadii.ArtworkCornerPercent),
                         titleStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp),
                         subtitleStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
                         modifier = Modifier.width(cardWidth),
@@ -226,6 +229,8 @@ internal fun NeteasePlaylistCardRow(
                             if (onLongClick != null) onLongClick(playlist)
                             else contextPlaylistId = playlist.id
                         },
+                        zoomKey = "playlist-cover:${playlist.id}",
+                        prewarmPlaylistId = playlist.id,
                     )
                 }
             }
@@ -372,20 +377,46 @@ internal fun NeteaseSongGridSkeleton(horizontalPadding: Dp = 24.dp, titleTopPadd
     }
 }
 
-/** 按需缓存网易云图片（歌单/歌手/头像），只加载当前组合出来的行。 */
+/**
+ * 按需缓存网易云图片（歌单/歌手/头像），只加载当前组合出来的行。
+ * [upgradeDelayMs]：已有低清缓存可展示时，把高清下载/替换延后这么久再开始——
+ * 详情页用它避开缩放转场收尾，避免封面替换那一帧掉帧。
+ */
 @Composable
-internal fun rememberNeteaseImagePath(url: String, enabled: Boolean = true, sizePx: Int = 400): String? {
+internal fun rememberNeteaseImagePath(
+    url: String,
+    enabled: Boolean = true,
+    sizePx: Int = 400,
+    upgradeDelayMs: Long = 0L,
+): String? {
     if (!enabled || url.isBlank()) return null
     val context = LocalContext.current
     val sized = com.exodidio.tune.ui.components.tuneSizedUrl(url, sizePx)
-    var path by remember(sized) {
-        mutableStateOf(NeteaseImageStore.cached(context, sized)?.absolutePath)
-    }
+    var path by remember(sized) { mutableStateOf<String?>(null) }
     LaunchedEffect(sized, enabled) {
-        if (enabled && path == null) {
-            path = NeteaseImageStore.ensure(context, sized, NeteaseRepository.cookie(context))
-                .await()
-                ?.absolutePath
+        if (!enabled) return@LaunchedEffect
+        val exactCached = withContext(Dispatchers.IO) {
+            NeteaseImageStore.cached(context, sized)?.absolutePath
+        }
+        if (exactCached != null) {
+            path = exactCached
+            return@LaunchedEffect
+        }
+        // 先展示任意已缓存尺寸，后台再补齐目标清晰度，避免详情页封面与取色等完整 800px 下载。
+        val anyCached = withContext(Dispatchers.IO) {
+            NeteaseImageStore.cachedAnySize(context, url)?.absolutePath
+        }
+        if (anyCached != null && path == null) {
+            path = anyCached
+        }
+        if (upgradeDelayMs > 0L && anyCached != null) {
+            kotlinx.coroutines.delay(upgradeDelayMs)
+        }
+        val downloaded = NeteaseImageStore.ensure(context, sized, NeteaseRepository.cookie(context))
+            .await()
+            ?.absolutePath
+        if (downloaded != null) {
+            path = downloaded
         }
     }
     return path
@@ -468,9 +499,12 @@ internal fun NeteasePlaylistCardContextMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
         modifier = modifier,
-        width = 272.dp,
+        width = 220.dp,
         offset = DpOffset(x = (-8).dp, y = 8.dp),
         hazeState = hazeState,
+        morphFromAnchor = true,
+        morphAnchorCenter = true,
+        morphBall = false,
         anchor = anchor,
     ) {
         ContextActionMenu(buildList {
@@ -615,9 +649,12 @@ internal fun MineAlbumCardContextMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
         modifier = modifier,
-        width = 272.dp,
+        width = 220.dp,
         offset = DpOffset(x = (-8).dp, y = 8.dp),
         hazeState = hazeState,
+        morphFromAnchor = true,
+        morphAnchorCenter = true,
+        morphBall = false,
         anchor = anchor,
     ) {
         ContextActionMenu(buildList {
@@ -689,9 +726,12 @@ internal fun MineArtistCardContextMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
         modifier = modifier,
-        width = 272.dp,
+        width = 220.dp,
         offset = DpOffset(x = (-8).dp, y = 8.dp),
         hazeState = hazeState,
+        morphFromAnchor = true,
+        morphAnchorCenter = true,
+        morphBall = false,
         anchor = anchor,
     ) {
         ContextActionMenu(buildList {

@@ -2,11 +2,11 @@ package com.exodidio.tune.ui.screens
 
 import android.util.Log
 import android.widget.Toast
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -57,10 +57,14 @@ import com.exodidio.tune.ui.components.ContextActionMenu
 import com.exodidio.tune.ui.components.ContextActionMenuEntry
 import com.exodidio.tune.ui.components.DiscCard
 import com.exodidio.tune.ui.components.FeaturedPlaylistCard
-import com.exodidio.tune.ui.components.HeroCard
 import com.exodidio.tune.ui.components.MaterialSymbols
+import com.exodidio.tune.ui.components.ReportLazyListHeaderScroll
 import com.exodidio.tune.ui.components.TrackContextBottomSheetRequest
+import com.exodidio.tune.ui.components.TunePillButton
+import com.exodidio.tune.ui.components.TunePillButtonVariant
+import com.exodidio.tune.ui.components.rootHeaderAnchoredDuringTopOverscroll
 import com.exodidio.tune.ui.theme.LocalTuneColors
+import com.exodidio.tune.ui.theme.TuneRadii
 import java.time.LocalTime
 
 /**
@@ -84,6 +88,8 @@ internal fun NeteaseHomeContent(
     onOpenAccount: () -> Unit = {},
 ) {
     val loggedIn by NeteaseRepository.loggedIn.collectAsStateWithLifecycle()
+    val sessionExpired by NeteaseRepository.sessionExpired.collectAsStateWithLifecycle()
+    val loginGeneration by NeteaseRepository.loginGeneration.collectAsStateWithLifecycle()
     val playlists by NeteaseRepository.activePlaylists.collectAsStateWithLifecycle()
     val homeStatus by NeteaseRepository.homeStatus.collectAsStateWithLifecycle()
     val daily = playlists.firstOrNull { it.id == "dynamic:daily" }
@@ -125,7 +131,15 @@ internal fun NeteaseHomeContent(
     val currentHeartbeatSeed = remember(currentPlaybackTrackId) {
         currentPlaybackTrackId?.let(NeteaseRepository::songIdForTrack)
     }
-    LaunchedEffect(loggedIn) { if (loggedIn) NeteaseRepository.loadMine() }
+    LaunchedEffect(loggedIn, loginGeneration) {
+        if (loggedIn) {
+            val force = loginGeneration > 0
+            NeteaseRepository.loadMine(force = force)
+            if (force) NeteaseRepository.loadHomeFeed(force = true)
+        } else if (!feed.loaded && !feed.loading) {
+            NeteaseRepository.loadHomeFeed()
+        }
+    }
     LaunchedEffect(loggedIn, heartbeatOn, currentHeartbeatSeed) {
         if (loggedIn && !heartbeatOn) {
             NeteaseRepository.prefetchHeartbeatPreview(contextLocal, currentHeartbeatSeed)
@@ -147,7 +161,6 @@ internal fun NeteaseHomeContent(
     }
     val featuredIds = remember(cards) { cards.mapTo(mutableSetOf()) { it.id } }
     val radarIds = remember(radars) { radars.mapTo(mutableSetOf()) { it.id } }
-    val recommendedIds = remember(feed.recommended) { feed.recommended.mapTo(mutableSetOf()) { it.id } }
     val exclusiveIds = remember(feed.exclusivePlaylists) { feed.exclusivePlaylists.mapTo(mutableSetOf()) { it.id } }
     fun actionError(ids: Set<String>): String? =
         actionStatus?.takeIf { it.first in ids }?.second
@@ -237,9 +250,26 @@ internal fun NeteaseHomeContent(
             loadingId = null
         }
     }
-    LazyColumn(
+    ReportLazyListHeaderScroll(listState = listState, hasTitle = false)
+    val rootOverscroll = rememberOverscrollEffect()
+    // 下拉刷新：强制联网并重写磁盘缓存；失败时保留旧内容。
+    var manualRefreshing by remember { mutableStateOf(false) }
+    LaunchedEffect(feed.loading) {
+        if (!feed.loading) manualRefreshing = false
+    }
+    androidx.compose.material3.pulltorefresh.PullToRefreshBox(
+        isRefreshing = manualRefreshing && feed.loading,
+        onRefresh = {
+            manualRefreshing = true
+            // 动态分区 + 专属精选推荐五张卡的来源数据一起刷新。
+            NeteaseRepository.refreshHome()
+        },
         modifier = modifier,
+    ) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
         state = listState,
+        overscrollEffect = rootOverscroll,
         contentPadding = PaddingValues(
             top = contentPadding.calculateTopPadding(),
             bottom = contentPadding.calculateBottomPadding(),
@@ -255,30 +285,10 @@ internal fun NeteaseHomeContent(
                     fontWeight = FontWeight.Bold,
                 ),
                 color = LocalTuneColors.current.textMain,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
+                modifier = Modifier
+                    .rootHeaderAnchoredDuringTopOverscroll(rootOverscroll)
+                    .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
             )
-        }
-        if (!loggedIn) {
-            item {
-                Box(modifier = Modifier.padding(horizontal = 24.dp)) {
-                    HeroCard(
-                        symbol = MaterialSymbols.MusicNote,
-                        title = stringResource(R.string.netease_playlists_title),
-                        description = stringResource(R.string.netease_home_login_hint),
-                        modifier = Modifier.clickable(onClick = onOpenAccount),
-                        bottomContent = {
-                            Text(
-                                text = stringResource(R.string.netease_login_go),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = LocalTuneColors.current.primary,
-                                // bottomContent 在卡片内边距之外，需自己留出圆角安全区。
-                                modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 24.dp),
-                            )
-                        },
-                    )
-                }
-            }
-            return@LazyColumn
         }
         item {
             HomePlaylistSection(
@@ -353,12 +363,23 @@ internal fun NeteaseHomeContent(
                 item("home_feed_skeleton_artist") { NeteaseSongGridSkeleton(horizontalPadding = 20.dp, titleTopPadding = 0.dp) }
             } else {
                 item("home_feed_error") {
-                    Text(
-                        text = stringResource(R.string.discover_error, feed.error.orEmpty()),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LocalTuneColors.current.textMuted,
+                    Column(
                         modifier = Modifier.padding(horizontal = 24.dp),
-                    )
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.discover_error, feed.error.orEmpty()),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = LocalTuneColors.current.textMuted,
+                        )
+                        if (sessionExpired) {
+                            TunePillButton(
+                                label = stringResource(R.string.netease_relogin_action),
+                                variant = TunePillButtonVariant.Primary,
+                                onClick = onOpenAccount,
+                            )
+                        }
+                    }
                 }
             }
         } else {
@@ -377,31 +398,6 @@ internal fun NeteaseHomeContent(
                         horizontalPadding = 20.dp,
                         titleTopPadding = 0.dp,
                         horizontalState = rowStates.gridState("home_feed_section_$index"),
-                    )
-                }
-            }
-            if (feed.recommended.isNotEmpty()) {
-                item("home_feed_recommended") {
-                    NeteasePlaylistCardRow(
-                        title = stringResource(R.string.discover_section_recommended),
-                        playlists = feed.recommended,
-                        fallbackSubtitle = stringResource(R.string.discover_recommended_subtitle),
-                        onOpen = { playlist ->
-                            NeteaseRepository.stagePlaylist(
-                                playlistId = playlist.id,
-                                name = playlist.name,
-                                coverUrl = playlist.coverUrl,
-                                coverPath = playlist.coverPath,
-                                trackCount = 0,
-                            )
-                            openPlaylist(playlist.id)
-                        },
-                        onActionError = { id, err -> actionStatus = err?.let { id to it } },
-                        horizontalPadding = 20.dp,
-                        titleTopPadding = 0.dp,
-                        horizontalState = rowStates.state("home_feed_recommended"),
-                        onTitleClick = onOpenRecommendedPlaylists,
-                        errorText = actionError(recommendedIds),
                     )
                 }
             }
@@ -459,6 +455,7 @@ internal fun NeteaseHomeContent(
                 }
             }
         }
+    }
     }
 }
 
@@ -553,7 +550,9 @@ private fun HomePlaylistSection(
                             isHeartbeat -> heartbeatArtwork ?: playlist.coverPath
                             isRoam -> roamArtwork ?: playlist.coverPath
                             isSimilar -> similarArtwork ?: playlist.coverPath
+                            // 每日推荐/私人雷达固定卡：上次的封面先顶上，联网数据回来再替换。
                             else -> playlist.coverPath
+                                ?: com.exodidio.tune.netease.FeaturedCardFaceCache.coverPath(playlist.id)
                         },
                         fallbackSymbol = when {
                             isHeartbeat -> MaterialSymbols.Bolt
@@ -567,6 +566,8 @@ private fun HomePlaylistSection(
                             .height(320.dp),
                         onClick = { onClick(playlist) },
                         onLongClick = { contextFeaturedId = playlist.id },
+                        zoomKey = "playlist:${playlist.id}",
+                        prewarmPlaylistId = playlist.id,
                     )
                 }
                 if (isHeartbeat || isRoam || isSimilar) {
@@ -590,8 +591,11 @@ private fun HomePlaylistSection(
                     AnchoredPopupMenu(
                         expanded = contextFeaturedId == playlist.id,
                         onDismissRequest = { if (contextFeaturedId == playlist.id) contextFeaturedId = null },
-                        width = 272.dp,
+                        width = 220.dp,
                         offset = DpOffset(x = (-8).dp, y = 8.dp),
+                        morphFromAnchor = true,
+                        morphAnchorCenter = true,
+                        morphBall = false,
                         anchor = cardContent,
                     ) {
                         ContextActionMenu(
@@ -696,12 +700,14 @@ private fun RadarSection(
                         artworkPath = radar.coverPath,
                         artworkUrl = radar.coverUrl,
                         fallbackSymbol = MaterialSymbols.Sensors,
-                        artworkShape = RoundedCornerShape(7.dp),
+                        artworkShape = RoundedCornerShape(percent = TuneRadii.ArtworkCornerPercent),
                         titleStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp),
                         subtitleStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
                         modifier = Modifier.width(cardWidth),
                         onClick = { onOpen(radar) },
                         onLongClick = { contextRadarId = radar.id },
+                        zoomKey = "playlist-cover:${radar.id}",
+                        prewarmPlaylistId = radar.id,
                     )
                 }
             }

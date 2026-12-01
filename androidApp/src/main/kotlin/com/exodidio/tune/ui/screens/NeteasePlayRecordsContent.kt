@@ -18,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -62,10 +63,14 @@ import com.exodidio.tune.ui.components.LocalNeteaseEntityMenuActions
 import com.exodidio.tune.ui.components.LocalReduceMotion
 import com.exodidio.tune.ui.components.MaterialSymbol
 import com.exodidio.tune.ui.components.MaterialSymbols
+import com.exodidio.tune.ui.components.ReportLazyListHeaderScroll
 import com.exodidio.tune.ui.components.TrackContextBottomSheetRequest
 import com.exodidio.tune.ui.components.TrackContextMenu
 import com.exodidio.tune.ui.components.TrackContextMenuActions
 import com.exodidio.tune.ui.components.TrackRow
+import com.exodidio.tune.ui.components.TunePillButton
+import com.exodidio.tune.ui.components.TunePillButtonVariant
+import com.exodidio.tune.ui.components.TuneScrollablePageTitle
 import com.exodidio.tune.ui.components.pressScale
 import com.exodidio.tune.ui.theme.LocalTuneColors
 
@@ -81,11 +86,14 @@ internal fun NeteasePlayRecordsContent(
     onTrackAddToQueue: (LibraryTrack) -> Unit = {},
     onTrackFavoriteToggle: (LibraryTrack, Boolean) -> Unit = { _, _ -> },
     onTrackContextBottomSheet: (TrackContextBottomSheetRequest) -> Unit = {},
+    onOpenAccount: () -> Unit = {},
 ) {
     val colors = LocalTuneColors.current
     val reduceMotion = LocalReduceMotion.current
     val neteaseEntityActions = LocalNeteaseEntityMenuActions.current
     val loggedIn by NeteaseRepository.loggedIn.collectAsStateWithLifecycle()
+    val sessionExpired by NeteaseRepository.sessionExpired.collectAsStateWithLifecycle()
+    val loginGeneration by NeteaseRepository.loginGeneration.collectAsStateWithLifecycle()
     val state by NeteaseRepository.playRecords.collectAsStateWithLifecycle()
     val recentTracks by NeteaseRepository.recentTracks.collectAsStateWithLifecycle()
     val libraryTracks by AndroidSyncRuntime.syncStore.tracks.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -100,8 +108,10 @@ internal fun NeteasePlayRecordsContent(
     var selectedCloudTab by rememberSaveable { mutableIntStateOf(0) }
     var contextTrackId by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(loggedIn, selectedMainTab) {
-        if (loggedIn && selectedMainTab == 1) NeteaseRepository.loadPlayRecords()
+    LaunchedEffect(loggedIn, selectedMainTab, loginGeneration) {
+        if (loggedIn && selectedMainTab == 1) {
+            NeteaseRepository.loadPlayRecords(force = loginGeneration > 0)
+        }
     }
 
     val resolvedRecentTracks = remember(recentTracks, playableById) {
@@ -130,6 +140,12 @@ internal fun NeteasePlayRecordsContent(
     )
     val appleArtistStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 19.sp)
     val appleRowPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 0.dp, bottom = 4.dp)
+    var titleHeightPx by remember { mutableIntStateOf(0) }
+    ReportLazyListHeaderScroll(
+        listState = listState,
+        titleHeightPx = { titleHeightPx },
+        hasTitle = true,
+    )
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -143,14 +159,21 @@ internal fun NeteasePlayRecordsContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                    .padding(start = 24.dp, end = 16.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    text = stringResource(R.string.netease_play_records_title),
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                    color = colors.textMain,
+                TuneScrollablePageTitle(
+                    title = stringResource(R.string.netease_play_records_title),
+                    scrollOffsetPx = {
+                        if (listState.firstVisibleItemIndex == 0) {
+                            listState.firstVisibleItemScrollOffset.toFloat()
+                        } else {
+                            Float.MAX_VALUE
+                        }
+                    },
+                    onHeightPxChanged = { titleHeightPx = it },
+                    modifier = Modifier.weight(1f),
                 )
                 if (selectedMainTab == 1 && loggedIn) {
                     Crossfade(
@@ -347,12 +370,23 @@ internal fun NeteasePlayRecordsContent(
                 }
             } else if (activeCloudEntries.isEmpty()) {
                 item(key = "records_empty") {
-                    Text(
-                        text = activeCloudError ?: stringResource(R.string.netease_play_records_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textMuted,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 24.dp),
-                    )
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = activeCloudError ?: stringResource(R.string.netease_play_records_empty),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.textMuted,
+                        )
+                        if (activeCloudError != null && sessionExpired) {
+                            TunePillButton(
+                                label = stringResource(R.string.netease_relogin_action),
+                                variant = TunePillButtonVariant.Primary,
+                                onClick = onOpenAccount,
+                            )
+                        }
+                    }
                 }
             } else {
                 itemsIndexed(

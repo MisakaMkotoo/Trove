@@ -1,10 +1,10 @@
 name: Feature request
-description: Tell us what Tune should do next
+description: Tell us what Trove should do next
 labels: [enhancement]
 body:
   - type: textarea
     attributes:
-      label: What should Tune do?
+      label: What should Trove do?
       description: One idea per issue, concretely
     validations:
       required: true

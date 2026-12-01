@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -46,7 +47,9 @@ import com.exodidio.tune.ui.components.LibraryTextFilter
 import com.exodidio.tune.ui.components.LibraryTextFilterSlot
 import com.exodidio.tune.ui.components.MaterialSymbol
 import com.exodidio.tune.ui.components.MaterialSymbols
+import com.exodidio.tune.ui.components.ReportLazyListHeaderScroll
 import com.exodidio.tune.ui.components.TuneRemoteImage
+import com.exodidio.tune.ui.components.TuneScrollablePageTitle
 import com.exodidio.tune.ui.components.rememberPullDownFilterState
 import com.exodidio.tune.ui.theme.LocalTuneColors
 
@@ -81,6 +84,12 @@ internal fun MineSavedAlbumsContent(
         filterKey = "mine_saved_albums",
         filterActive = trimmedQuery.isNotEmpty(),
     )
+    var titleHeightPx by remember { mutableIntStateOf(0) }
+    ReportLazyListHeaderScroll(
+        listState = listState,
+        titleHeightPx = { titleHeightPx },
+        hasTitle = true,
+    )
 
     LaunchedEffect(Unit) { NeteaseRepository.loadMine() }
 
@@ -106,6 +115,20 @@ internal fun MineSavedAlbumsContent(
                 bottom = contentPadding.calculateBottomPadding(),
             ),
         ) {
+            item(key = "mine-saved-albums-title", contentType = "page_title") {
+                TuneScrollablePageTitle(
+                    title = stringResource(R.string.mine_albums_title),
+                    scrollOffsetPx = {
+                        if (listState.firstVisibleItemIndex == 0) {
+                            listState.firstVisibleItemScrollOffset.toFloat()
+                        } else {
+                            Float.MAX_VALUE
+                        }
+                    },
+                    onHeightPxChanged = { titleHeightPx = it },
+                    modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 10.dp),
+                )
+            }
             item(key = "mine-saved-albums-text-filter", contentType = "mine-saved-albums-text-filter") {
                 LibraryTextFilterSlot(state = pullDownFilterState) { showPlaceholder ->
                     LibraryTextFilter(

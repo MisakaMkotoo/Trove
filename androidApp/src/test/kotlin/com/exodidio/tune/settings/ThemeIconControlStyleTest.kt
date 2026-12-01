@@ -11,20 +11,20 @@ import org.junit.Test
 class ThemeIconControlStyleTest {
     @Test
     fun `icon control style accent and notification presets round trip with safe defaults`() {
-        assertEquals(IconStyle.Material, IconStyle.fromStorage(null))
-        assertEquals(IconStyle.Material, IconStyle.fromStorage("unknown"))
+        assertEquals(IconStyle.Apple, IconStyle.fromStorage(null))
+        assertEquals(IconStyle.Apple, IconStyle.fromStorage("unknown"))
         IconStyle.entries.forEach { style ->
             assertEquals(style, IconStyle.fromStorage(style.storageValue))
         }
 
-        assertEquals(ControlStyle.Frosted, ControlStyle.fromStorage(null))
-        assertEquals(ControlStyle.Frosted, ControlStyle.fromStorage("unknown"))
+        assertEquals(ControlStyle.LiquidGlass, ControlStyle.fromStorage(null))
+        assertEquals(ControlStyle.LiquidGlass, ControlStyle.fromStorage("unknown"))
         ControlStyle.entries.forEach { style ->
             assertEquals(style, ControlStyle.fromStorage(style.storageValue))
         }
 
-        assertEquals(ThemeAccentColor.Red, ThemeAccentColor.fromStorage(null))
-        assertEquals(ThemeAccentColor.Red, ThemeAccentColor.fromStorage("unknown"))
+        assertEquals(ThemeAccentColor.Blue, ThemeAccentColor.fromStorage(null))
+        assertEquals(ThemeAccentColor.Blue, ThemeAccentColor.fromStorage("unknown"))
         assertEquals(5, ThemeAccentColor.entries.size)
         ThemeAccentColor.entries.forEach { accent ->
             assertEquals(accent, ThemeAccentColor.fromStorage(accent.storageValue))

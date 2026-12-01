@@ -81,6 +81,6 @@ jobs:
             find . -name "01-appearance-adaptive.png" -o -name "*.png" | head -n 20
       - uses: actions/upload-artifact@v4
         with:
-          name: tune-screenshots
+          name: trove-screenshots
           path: shots/
           if-no-files-found: error

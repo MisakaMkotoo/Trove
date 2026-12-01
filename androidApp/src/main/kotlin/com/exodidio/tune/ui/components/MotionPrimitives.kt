@@ -50,19 +50,19 @@ internal fun Modifier.pressScale(
 }
 
 /**
- * 本地磁盘缩略图首次异步解码完成时做短促淡入；
+ * 本地磁盘缩略图首次异步解码完成时做短促淡入（返回 [State] 供 graphicsLayer 阶段读取，避免组合阶段逐帧重组）；
  * 若组合首帧已命中内存缓存（loaded == true），则保持 1f 不闪烁。
  */
 @Composable
-internal fun rememberArtworkFadeAlpha(
+internal fun rememberArtworkFadeAlphaState(
     cacheKey: Any?,
     loaded: Boolean,
     durationMillis: Int = 160,
-): Float {
+): androidx.compose.runtime.State<Float> {
     val startedWithoutArtwork = remember(cacheKey) { !loaded }
     val reduceMotion = LocalReduceMotion.current
     val target = if (loaded || !startedWithoutArtwork || reduceMotion) 1f else 0f
-    val alpha by animateFloatAsState(
+    return animateFloatAsState(
         targetValue = target,
         animationSpec = if (reduceMotion || !startedWithoutArtwork) {
             snap()
@@ -71,5 +71,15 @@ internal fun rememberArtworkFadeAlpha(
         },
         label = "artwork-fade-alpha",
     )
-    return alpha
 }
+
+@Composable
+internal fun rememberArtworkFadeAlpha(
+    cacheKey: Any?,
+    loaded: Boolean,
+    durationMillis: Int = 160,
+): Float = rememberArtworkFadeAlphaState(
+    cacheKey = cacheKey,
+    loaded = loaded,
+    durationMillis = durationMillis,
+).value

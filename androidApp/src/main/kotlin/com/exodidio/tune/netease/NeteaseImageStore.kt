@@ -34,6 +34,21 @@ internal object NeteaseImageStore {
         }
     }
 
+    /** 检查本地是否已缓存该封面的任意常见尺寸（避免列表缓存了 400/600px 时详情页又重下 800px）。 */
+    fun cachedAnySize(context: Context, url: String): File? {
+        if (url.isBlank()) return null
+        val candidates = listOf(
+            com.exodidio.tune.ui.components.tuneSizedUrl(url, 800),
+            com.exodidio.tune.ui.components.tuneSizedUrl(url, 600),
+            com.exodidio.tune.ui.components.tuneSizedUrl(url, 400),
+            url,
+        ).distinct()
+        for (candidate in candidates) {
+            cached(context, candidate)?.let { return it }
+        }
+        return null
+    }
+
     fun ensure(context: Context, url: String, cookie: String?): Deferred<File?> {
         if (url.isBlank()) return CompletableDeferred(null)
         cached(context, url)?.let { return CompletableDeferred(it) }

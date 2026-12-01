@@ -630,6 +630,18 @@ namespace {
         return write >= read ? write - read : kRingFrames - read + write;
     }
 
+    /**
+     * 缓冲满/空时的空闲等待：首次快速轮询保证恢复及时，持续空闲则指数退避到
+     * cap_ms，避免暂停状态下每 1-2ms 唤醒一次烧 CPU。
+     */
+    template <typename Predicate>
+    void idle_wait(int &streak, int cap_ms, Predicate &&predicate) {
+        ++streak;
+        const int step = streak <= 4 ? 1 : std::min(cap_ms, streak * 2);
+        std::this_thread::sleep_for(std::chrono::milliseconds(step));
+        if (!predicate()) streak = 0;
+    }
+
     size_t available_out(const SourceSlot &slot) {
         const size_t read = slot.read_frame.load(std::memory_order_acquire);
         const size_t write = slot.write_frame.load(std::memory_order_acquire);
@@ -822,15 +834,21 @@ namespace {
 
     bool push_raw_samples(SourceSlot &slot, const float *samples, size_t frames, int64_t start_pts_us,
                           uint64_t expected_gen) {
+        int wait_streak = 0;
         for (size_t i = 0; i < frames; ++i) {
             while (!slot.stopping.load(std::memory_order_acquire) &&
                     slot.seek_generation.load(std::memory_order_acquire) == expected_gen &&
                     available_raw(slot) >= std::min(kRingFrames - 1, kMaxDecodeAheadFrames)) {
                 // The stretch/audio workers never signal this wait: bounded timed wait keeps decode-ahead safe.
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                idle_wait(wait_streak, 16, [&]() {
+                    return !slot.stopping.load(std::memory_order_acquire) &&
+                        slot.seek_generation.load(std::memory_order_acquire) == expected_gen &&
+                        available_raw(slot) >= std::min(kRingFrames - 1, kMaxDecodeAheadFrames);
+                });
             }
             if (slot.stopping.load(std::memory_order_acquire)) return false;
             if (slot.seek_generation.load(std::memory_order_acquire) != expected_gen) return true;
+            wait_streak = 0;
             const size_t write = slot.raw_write_frame.load(std::memory_order_relaxed);
             slot.raw_ring[write * kOutputChannels] = samples[i * kOutputChannels];
             slot.raw_ring[write * kOutputChannels + 1] = samples[i * kOutputChannels + 1];
@@ -843,14 +861,20 @@ namespace {
     bool push_out_samples_with_pts(SourceSlot &slot, const float *samples, size_t frames, const int64_t *pts_us,
                                    uint64_t expected_gen) {
         const size_t out_cap = std::min(kOutRingFrames - 1, slot.max_out_ahead_frames.load(std::memory_order_relaxed));
+        int wait_streak = 0;
         for (size_t i = 0; i < frames; ++i) {
             while (!slot.stopping.load(std::memory_order_acquire) &&
                     slot.seek_generation.load(std::memory_order_acquire) == expected_gen &&
                     available_out(slot) >= out_cap) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                idle_wait(wait_streak, 16, [&]() {
+                    return !slot.stopping.load(std::memory_order_acquire) &&
+                        slot.seek_generation.load(std::memory_order_acquire) == expected_gen &&
+                        available_out(slot) >= out_cap;
+                });
             }
             if (slot.stopping.load(std::memory_order_acquire)) return false;
             if (slot.seek_generation.load(std::memory_order_acquire) != expected_gen) return true;
+            wait_streak = 0;
             const size_t write = slot.write_frame.load(std::memory_order_relaxed);
             slot.ring[write * kOutputChannels] = samples[i * kOutputChannels];
             slot.ring[write * kOutputChannels + 1] = samples[i * kOutputChannels + 1];
@@ -867,6 +891,7 @@ namespace {
         std::array<int64_t, kChunkFrames> chunk_pts{};
         uint64_t stretch_gen = 0;
         bool awaiting_prefill = false;
+        int wait_streak = 0;
         while (!slot.stopping.load(std::memory_order_acquire)) {
             const uint64_t target_gen = slot.seek_generation.load(std::memory_order_acquire);
             if (stretch_gen != target_gen) {
@@ -886,7 +911,11 @@ namespace {
                 while (!slot.stopping.load(std::memory_order_acquire) &&
                         slot.seek_generation.load(std::memory_order_acquire) == target_gen &&
                         slot.decode_active_generation.load(std::memory_order_acquire) != target_gen) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    idle_wait(wait_streak, 16, [&]() {
+                        return !slot.stopping.load(std::memory_order_acquire) &&
+                            slot.seek_generation.load(std::memory_order_acquire) == target_gen &&
+                            slot.decode_active_generation.load(std::memory_order_acquire) != target_gen;
+                    });
                 }
                 if (slot.stopping.load(std::memory_order_acquire)) return;
                 if (slot.seek_generation.load(std::memory_order_acquire) != target_gen) continue;
@@ -943,7 +972,7 @@ namespace {
                 available_out(slot) + kChunkFrames > out_cap &&
                 !slot.raw_input_exhausted.load(std::memory_order_acquire);
             if (hold_out_push) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                idle_wait(wait_streak, 16, []() { return true; });
                 continue;
             }
             size_t pulled = 0;
@@ -970,6 +999,7 @@ namespace {
             };
             const float speed = std::clamp(slot.speed.load(std::memory_order_acquire), 0.5f, 2.0f);
             if (pulled > 0) {
+                wait_streak = 0;
                 if (std::abs(speed - 1.0f) < 0.01f) {
                     if (!wsola.in_pts.empty()) {
                         if (!wsola.process(1.0f, true, emit_out)) return;
@@ -1007,10 +1037,10 @@ namespace {
                 }
                 while (!slot.stopping.load(std::memory_order_acquire) &&
                         slot.seek_generation.load(std::memory_order_acquire) == stretch_gen) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    idle_wait(wait_streak, 16, []() { return true; });
                 }
             } else {
-                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                idle_wait(wait_streak, 16, []() { return true; });
             }
         }
     }
@@ -1022,6 +1052,7 @@ namespace {
         int64_t decode_cursor_us = slot.position_base_us.load(std::memory_order_acquire);
         uint64_t current_gen = 0;
         bool eof_drained = false;
+        int hold_streak = 0;
         while (!slot.stopping.load(std::memory_order_acquire)) {
             if (slot.seek_pending.exchange(false, std::memory_order_acq_rel) ||
                     current_gen != slot.seek_generation.load(std::memory_order_acquire)) {
@@ -1078,7 +1109,7 @@ namespace {
                     while (!slot.stopping.load(std::memory_order_acquire) &&
                             !slot.seek_pending.load(std::memory_order_acquire) &&
                             slot.seek_generation.load(std::memory_order_acquire) == current_gen) {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                        idle_wait(hold_streak, 20, []() { return true; });
                     }
                     continue;
                 }
@@ -1094,8 +1125,7 @@ namespace {
                 }
             }
             const int read = av_read_frame(slot.format, slot.packet);
-            if (read < 0) {
-                av_packet_unref(slot.packet);
+            if (read < 0) {                av_packet_unref(slot.packet);
                 if (slot.seek_pending.load(std::memory_order_acquire) ||
                         slot.seek_generation.load(std::memory_order_acquire) != current_gen) {
                     continue;
@@ -1166,10 +1196,11 @@ namespace {
                 while (!slot.stopping.load(std::memory_order_acquire) &&
                         !slot.seek_pending.load(std::memory_order_acquire) &&
                         slot.seek_generation.load(std::memory_order_acquire) == current_gen) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                    idle_wait(hold_streak, 20, []() { return true; });
                 }
                 continue;
             }
+            hold_streak = 0;
             if (slot.packet->stream_index == slot.audio_stream && avcodec_send_packet(slot.codec, slot.packet) >= 0) {
                 while (avcodec_receive_frame(slot.codec, slot.frame) >= 0) {
                     if (slot.seek_generation.load(std::memory_order_acquire) != current_gen) break;

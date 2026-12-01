@@ -75,4 +75,12 @@ class LiquidGlassTest {
         assertTrue(resolveGlassEdgeShadowAlpha(isDark = false) >= 0.28f)
         assertTrue(resolveGlassEdgeShadowAlpha(isDark = true) >= 0.20f)
     }
+
+    @Test
+    fun glassAppearanceFollowsBackdropLuminance() {
+        assertTrue(liquidGlassUsesDarkAppearance(Color(0xFF1B1B1F)))
+        assertTrue(liquidGlassUsesDarkAppearance(Color.Black))
+        assertTrue(!liquidGlassUsesDarkAppearance(Color(0xFFF2F2F3)))
+        assertTrue(!liquidGlassUsesDarkAppearance(Color.White))
+    }
 }

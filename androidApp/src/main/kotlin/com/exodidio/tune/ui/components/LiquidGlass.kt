@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.BlendMode
@@ -55,6 +56,19 @@ private val LightGlassMaterial = Color(0xFFF2F2F3).copy(alpha = 0.45f)
 private val DarkGlassMaterial = Color(0xFF2C2C2E).copy(alpha = 0.45f)
 private val LightLiquidGlassTint = Color(0xFFF3F4F6).copy(alpha = 0.28f)
 private val DarkLiquidGlassTint = Color.Black.copy(alpha = 0.24f)
+
+/** 液态玻璃的浅遮罩强度：浮在深色内容上叠深色、浅色内容上叠浅色。 */
+private const val LiquidGlassVeilAlpha = 0.05f
+
+/**
+ * 液态玻璃的深浅判定：跟随应用外观（根级注入的背景色）。
+ * 页面局部的封面取色不参与判定，避免同一控件随封面异步取色在深浅之间跳动。
+ */
+internal fun liquidGlassUsesDarkAppearance(background: Color): Boolean =
+    background.luminance() < 0.5f
+
+/** 根级注入的“外观背景色”：玻璃深浅只看它，不看页面局部染色。 */
+val LocalGlassAppearanceColor = staticCompositionLocalOf<Color?> { null }
 
 internal fun liquidGlassDropShadow(
     isDark: Boolean,
@@ -116,8 +130,17 @@ fun rememberAnimatedGlassTint(
     glassTint: Color? = null,
     animate: Boolean = true,
     durationMillis: Int = 380,
+    appearanceColor: Color? = null,
 ): Color {
-    val target = glassTint ?: if (colors.background.luminance() < 0.5f) DarkGlassMaterial else LightGlassMaterial
+    val target = glassTint ?: if (
+        liquidGlassUsesDarkAppearance(
+            appearanceColor ?: LocalGlassAppearanceColor.current ?: colors.background,
+        )
+    ) {
+        DarkGlassMaterial
+    } else {
+        LightGlassMaterial
+    }
     if (!animate) return target
     val animated by animateColorAsState(
         targetValue = target,
@@ -133,8 +156,13 @@ fun Modifier.liquidGlassBackground(
     colors: TuneColors,
     hazeBlurRadius: Dp = 24.dp,
     glassTint: Color? = null,
+    appearanceColor: Color? = null,
 ): Modifier {
-    val material = if (colors.background.luminance() < 0.5f) DarkGlassMaterial else LightGlassMaterial
+    val material = if (liquidGlassUsesDarkAppearance(appearanceColor ?: colors.background)) {
+        DarkGlassMaterial
+    } else {
+        LightGlassMaterial
+    }
     val fill = glassTint ?: material
     return if (hazeState == null) {
         background(fill)
@@ -163,6 +191,8 @@ fun Modifier.tuneLiquidGlassBackground(
     glassBlurRadius: Dp = 6.dp,
     glassTint: Color? = null,
     tintAlphaScale: Float = 1f,
+    whiteOverlayAlpha: Float = 0f,
+    appearanceColor: Color? = null,
     enableLens: Boolean = true,
     lensRadius: Dp = 24.dp,
     refractionHeight: Dp = 12.dp,
@@ -180,7 +210,9 @@ fun Modifier.tuneLiquidGlassBackground(
             tuneGlassBackdrop()
         }
         if (backdrop != null) {
-            val dark = colors.background.luminance() < 0.5f
+            val dark = liquidGlassUsesDarkAppearance(
+                appearanceColor ?: LocalGlassAppearanceColor.current ?: colors.background,
+            )
             val p = safeGlassProgress(pressProgress)
             val isFloatingGlass = enableLens && shape != RectangleShape
             val isCircular = shape == CircleShape
@@ -252,6 +284,17 @@ fun Modifier.tuneLiquidGlassBackground(
                         drawRect(Color.White.copy(alpha = 0.08f * p), blendMode = BlendMode.Plus)
                     }
                     drawRect(surfaceColor)
+                    // Apple 式浅遮罩：浅色外观叠浅色、深色外观叠深色，强度远低于毛玻璃填充。
+                    drawRect(
+                        if (dark) {
+                            Color.Black.copy(alpha = LiquidGlassVeilAlpha)
+                        } else {
+                            Color.White.copy(alpha = LiquidGlassVeilAlpha)
+                        },
+                    )
+                    if (whiteOverlayAlpha > 0f) {
+                        drawRect(Color.White.copy(alpha = whiteOverlayAlpha.coerceIn(0f, 1f)))
+                    }
                 },
             )
         }
@@ -263,6 +306,17 @@ fun Modifier.tuneLiquidGlassBackground(
             colors = colors,
             hazeBlurRadius = hazeBlurRadius,
             glassTint = glassTint,
+            appearanceColor = appearanceColor ?: LocalGlassAppearanceColor.current,
+        )
+        .then(
+            if (whiteOverlayAlpha > 0f) {
+                Modifier.background(
+                    Color.White.copy(alpha = whiteOverlayAlpha.coerceIn(0f, 1f)),
+                    shape,
+                )
+            } else {
+                Modifier
+            },
         )
 }
 

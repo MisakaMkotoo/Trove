@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,8 +30,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -65,11 +69,19 @@ import com.exodidio.tune.ui.components.LibraryTextFilter
 import com.exodidio.tune.ui.components.LibraryTextFilterSlot
 import com.exodidio.tune.ui.components.MaterialSymbol
 import com.exodidio.tune.ui.components.MaterialSymbols
+import com.exodidio.tune.ui.components.prewarmPlaylistDetails
+import com.exodidio.tune.ui.components.prewarmRemoteArtwork
+import com.exodidio.tune.ui.components.ReportLazyListHeaderScroll
 import com.exodidio.tune.ui.components.TrackContextBottomSheetRequest
 import com.exodidio.tune.ui.components.rememberPullDownFilterState
 import com.exodidio.tune.ui.components.TuneDialog
+import com.exodidio.tune.ui.components.TunePillButton
 import com.exodidio.tune.ui.components.TunePillButtonVariant
 import com.exodidio.tune.ui.components.TuneRemoteImage
+import com.exodidio.tune.ui.components.TuneScrollablePageTitle
+import com.exodidio.tune.ui.components.rootHeaderAnchoredDuringTopOverscroll
+import com.exodidio.tune.ui.navigation.ZoomCornerSpec
+import com.exodidio.tune.ui.navigation.zoomSharedContainer
 import com.exodidio.tune.ui.theme.LocalTuneColors
 import kotlinx.coroutines.launch
 
@@ -96,18 +108,22 @@ internal fun MineContent(
     onOpenPlayRecords: () -> Unit = {},
     onOpenCloudDisk: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
+    onOpenInsight: (() -> Unit)? = null,
     onOpenAccount: () -> Unit = {},
 ) {
     val colors = LocalTuneColors.current
     val loggedIn by NeteaseRepository.loggedIn.collectAsStateWithLifecycle()
+    val sessionExpired by NeteaseRepository.sessionExpired.collectAsStateWithLifecycle()
+    val loginGeneration by NeteaseRepository.loginGeneration.collectAsStateWithLifecycle()
     val account by NeteaseRepository.accountInfo.collectAsStateWithLifecycle()
     val mine by NeteaseRepository.mine.collectAsStateWithLifecycle()
     val playRecords by NeteaseRepository.playRecords.collectAsStateWithLifecycle()
-    LaunchedEffect(loggedIn) {
+    LaunchedEffect(loggedIn, loginGeneration) {
         if (loggedIn) {
-            NeteaseRepository.loadAccountInfo()
-            NeteaseRepository.loadMine()
-            NeteaseRepository.loadPlayRecords()
+            val force = loginGeneration > 0
+            NeteaseRepository.loadAccountInfo(force = force)
+            NeteaseRepository.loadMine(force = force)
+            NeteaseRepository.loadPlayRecords(force = force)
         }
     }
 
@@ -125,10 +141,13 @@ internal fun MineContent(
     var showCreateSheet by remember { mutableStateOf(false) }
     var editingPlaylist by remember { mutableStateOf<DiscoverPlaylist?>(null) }
     var deletingPlaylist by remember { mutableStateOf<DiscoverPlaylist?>(null) }
+    ReportLazyListHeaderScroll(listState = listState, hasTitle = false)
+    val rootOverscroll = rememberOverscrollEffect()
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         state = listState,
+        overscrollEffect = rootOverscroll,
         contentPadding = PaddingValues(
             top = contentPadding.calculateTopPadding(),
             bottom = contentPadding.calculateBottomPadding(),
@@ -144,11 +163,14 @@ internal fun MineContent(
                     fontWeight = FontWeight.Bold,
                 ),
                 color = colors.textMain,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
+                modifier = Modifier
+                    .rootHeaderAnchoredDuringTopOverscroll(rootOverscroll)
+                    .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 12.dp),
             )
         }
         mineNeteaseSections(
             loggedIn = loggedIn,
+            sessionExpired = sessionExpired,
             account = account,
             mine = mine,
             mergedHistorySongs = mergedHistorySongs,
@@ -172,6 +194,7 @@ internal fun MineContent(
             onOpenPlayRecords = onOpenPlayRecords,
             onOpenCloudDisk = onOpenCloudDisk,
             onOpenDownloads = onOpenDownloads,
+            onOpenInsight = onOpenInsight,
             onOpenAccount = onOpenAccount,
             onShowCreatePlaylist = { showCreateSheet = true },
             onEditPlaylist = { editingPlaylist = it },
@@ -192,6 +215,7 @@ internal fun MineContent(
 /** 网易云个人区块（供“我的”一级页与合并后的“资料库 -> 网易云”分页复用）。 */
 internal fun LazyListScope.mineNeteaseSections(
     loggedIn: Boolean,
+    sessionExpired: Boolean = false,
     account: NeteaseClient.AccountInfo?,
     mine: MineData,
     mergedHistorySongs: List<LibraryTrack>,
@@ -215,6 +239,7 @@ internal fun LazyListScope.mineNeteaseSections(
     onOpenPlayRecords: () -> Unit,
     onOpenCloudDisk: () -> Unit,
     onOpenDownloads: () -> Unit,
+    onOpenInsight: (() -> Unit)? = null,
     onOpenAccount: () -> Unit,
     onShowCreatePlaylist: () -> Unit,
     onEditPlaylist: (DiscoverPlaylist) -> Unit,
@@ -240,6 +265,14 @@ internal fun LazyListScope.mineNeteaseSections(
                 )
             }
         }
+        if (onOpenInsight != null) {
+            item("mine_insight") {
+                MineInsightBanner(
+                    onClick = onOpenInsight,
+                    topPadding = sectionTopPadding,
+                )
+            }
+        }
         return
     }
     if (includeProfileHeader) {
@@ -247,6 +280,14 @@ internal fun LazyListScope.mineNeteaseSections(
             MineProfileHeader(
                 account = account,
                 onOpenAccount = onOpenAccount,
+            )
+        }
+    }
+    if (onOpenInsight != null) {
+        item("mine_insight") {
+            MineInsightBanner(
+                onClick = onOpenInsight,
+                topPadding = sectionTopPadding,
             )
         }
     }
@@ -269,12 +310,23 @@ internal fun LazyListScope.mineNeteaseSections(
     } else {
         if (mine.error != null && mine.created.isEmpty() && mine.saved.isEmpty() && mine.artists.isEmpty()) {
             item("mine_error") {
-                Text(
-                    text = stringResource(R.string.discover_error, mine.error),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = LocalTuneColors.current.textMuted,
+                Column(
                     modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = sectionTopPadding),
-                )
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.discover_error, mine.error),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = LocalTuneColors.current.textMuted,
+                    )
+                    if (sessionExpired) {
+                        TunePillButton(
+                            label = stringResource(R.string.netease_relogin_action),
+                            variant = TunePillButtonVariant.Primary,
+                            onClick = onOpenAccount,
+                        )
+                    }
+                }
             }
         }
         item("mine_created") {
@@ -537,6 +589,53 @@ internal fun MinePlaylistManageOverlays(
 }
 
 @Composable
+private fun MineInsightBanner(
+    onClick: () -> Unit,
+    topPadding: Dp = 0.dp,
+) {
+    val colors = LocalTuneColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, top = topPadding)
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.card)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        MaterialSymbol(
+            symbol = MaterialSymbols.BarChart,
+            contentDescription = null,
+            size = 24.dp,
+            tint = colors.primary,
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.settings_data_analysis),
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.textMain,
+            )
+            Text(
+                text = stringResource(R.string.mine_insight_subtitle),
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.textMuted,
+            )
+        }
+        MaterialSymbol(
+            symbol = MaterialSymbols.ChevronRight,
+            contentDescription = null,
+            size = 20.dp,
+            tint = colors.textMuted,
+        )
+    }
+}
+
+@Composable
 private fun MineProfileHeader(account: NeteaseClient.AccountInfo?, onOpenAccount: () -> Unit) {
     val colors = LocalTuneColors.current
     Row(
@@ -640,6 +739,7 @@ private fun MineAlbumCardRow(
                         modifier = Modifier.width(cardWidth),
                         onClick = { onOpen(album) },
                         onLongClick = { contextAlbumId = album.id },
+                        zoomKey = "playlist-cover:album:${album.id}",
                     )
                 }
             }
@@ -677,10 +777,20 @@ private fun MineArtistRow(
                     onDismiss = { if (contextArtistId == artist.id) contextArtistId = null },
                     onOpen = { onOpen(artist) },
                 ) {
+                    val artistInteraction = remember { MutableInteractionSource() }
+                    val artistContext = LocalContext.current
+                    LaunchedEffect(artistInteraction, artist.id) {
+                        artistInteraction.interactions.collect { interaction ->
+                            if (interaction is PressInteraction.Press) {
+                                prewarmRemoteArtwork(artistContext, artist.coverUrl)
+                            }
+                        }
+                    }
                     Column(
                         modifier = Modifier
                             .width(88.dp)
                             .combinedClickable(
+                                interactionSource = artistInteraction,
                                 onClick = { onOpen(artist) },
                                 onLongClick = { contextArtistId = artist.id },
                             ),
@@ -691,6 +801,7 @@ private fun MineArtistRow(
                             sizePx = 300,
                             modifier = Modifier
                                 .size(84.dp)
+                                .zoomSharedContainer("artist-cover:${artist.id}", clipShape = CircleShape)
                                 .clip(CircleShape)
                                 .background(colors.glassElevated)
                                 .border(0.5.dp, colors.borderGlass, CircleShape),
@@ -722,6 +833,7 @@ internal fun MinePlaylistsContent(
     contentPadding: PaddingValues = PaddingValues(),
     listState: LazyListState = rememberLazyListState(),
     onOpenPlaylist: (DiscoverPlaylist) -> Unit = {},
+    showHeaderTitle: Boolean = true,
 ) {
     val colors = LocalTuneColors.current
     val mine by NeteaseRepository.mine.collectAsStateWithLifecycle()
@@ -734,12 +846,21 @@ internal fun MinePlaylistsContent(
     val filteredPlaylists = remember(playlists, trimmedQuery) {
         if (trimmedQuery.isEmpty()) playlists else playlists.filter { it.name.contains(trimmedQuery, ignoreCase = true) }
     }
+    val loginGeneration by NeteaseRepository.loginGeneration.collectAsStateWithLifecycle()
     val pullDownFilterState = rememberPullDownFilterState(
         listState = listState,
         filterKey = if (saved) "mine_saved_playlists" else "mine_created_playlists",
         filterActive = trimmedQuery.isNotEmpty(),
     )
-    LaunchedEffect(Unit) { NeteaseRepository.loadMine() }
+    var titleHeightPx by remember { mutableIntStateOf(0) }
+    if (showHeaderTitle) {
+        ReportLazyListHeaderScroll(
+            listState = listState,
+            titleHeightPx = { titleHeightPx },
+            hasTitle = true,
+        )
+    }
+    LaunchedEffect(loginGeneration) { NeteaseRepository.loadMine(force = loginGeneration > 0) }
     Box(modifier = modifier.fillMaxSize().nestedScroll(pullDownFilterState.scrollConnection)) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -749,6 +870,22 @@ internal fun MinePlaylistsContent(
                 bottom = contentPadding.calculateBottomPadding(),
             ),
         ) {
+            if (showHeaderTitle) {
+                item(key = "mine-playlists-title", contentType = "page_title") {
+                    TuneScrollablePageTitle(
+                        title = stringResource(if (saved) R.string.mine_saved_title else R.string.mine_created_title),
+                        scrollOffsetPx = {
+                            if (listState.firstVisibleItemIndex == 0) {
+                                listState.firstVisibleItemScrollOffset.toFloat()
+                            } else {
+                                Float.MAX_VALUE
+                            }
+                        },
+                        onHeightPxChanged = { titleHeightPx = it },
+                        modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 10.dp),
+                    )
+                }
+            }
             item(key = "mine-playlists-text-filter", contentType = "mine-playlists-text-filter") {
                 LibraryTextFilterSlot(state = pullDownFilterState) { showPlaceholder ->
                     LibraryTextFilter(
@@ -810,11 +947,26 @@ private fun MinePlaylistRow(
     onLongClick: () -> Unit,
 ) {
     val colors = LocalTuneColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val context = LocalContext.current
+    LaunchedEffect(interactionSource, playlist.id) {
+        interactionSource.interactions.collect { interaction ->
+            if (interaction is PressInteraction.Press) {
+                prewarmPlaylistDetails(context, playlist.id)
+            }
+        }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .zoomSharedContainer("playlist:${playlist.id}")
             .combinedClickable(
-                onClick = onClick,
+                interactionSource = interactionSource,
+                onClick = {
+                    // 整行展开：行本身无圆角，落入圆角渐变的终点为 0。
+                    ZoomCornerSpec.endCornerDp = 0.dp
+                    onClick()
+                },
                 onLongClick = onLongClick,
             )
             .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
@@ -859,6 +1011,7 @@ internal fun MineArtistsContent(
     contentPadding: PaddingValues = PaddingValues(),
     listState: LazyListState = rememberLazyListState(),
     onOpenArtist: (MineArtist) -> Unit = {},
+    showHeaderTitle: Boolean = true,
 ) {
     val colors = LocalTuneColors.current
     val mine by NeteaseRepository.mine.collectAsStateWithLifecycle()
@@ -869,12 +1022,21 @@ internal fun MineArtistsContent(
         if (trimmedQuery.isEmpty()) mine.artists
         else mine.artists.filter { it.name.contains(trimmedQuery, ignoreCase = true) }
     }
+    val loginGeneration by NeteaseRepository.loginGeneration.collectAsStateWithLifecycle()
     val pullDownFilterState = rememberPullDownFilterState(
         listState = listState,
         filterKey = "mine_artists",
         filterActive = trimmedQuery.isNotEmpty(),
     )
-    LaunchedEffect(Unit) { NeteaseRepository.loadMine() }
+    var titleHeightPx by remember { mutableIntStateOf(0) }
+    if (showHeaderTitle) {
+        ReportLazyListHeaderScroll(
+            listState = listState,
+            titleHeightPx = { titleHeightPx },
+            hasTitle = true,
+        )
+    }
+    LaunchedEffect(loginGeneration) { NeteaseRepository.loadMine(force = loginGeneration > 0) }
     Box(modifier = modifier.fillMaxSize().nestedScroll(pullDownFilterState.scrollConnection)) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -884,6 +1046,22 @@ internal fun MineArtistsContent(
                 bottom = contentPadding.calculateBottomPadding(),
             ),
         ) {
+            if (showHeaderTitle) {
+                item(key = "mine-artists-title", contentType = "page_title") {
+                    TuneScrollablePageTitle(
+                        title = stringResource(R.string.mine_artists_title),
+                        scrollOffsetPx = {
+                            if (listState.firstVisibleItemIndex == 0) {
+                                listState.firstVisibleItemScrollOffset.toFloat()
+                            } else {
+                                Float.MAX_VALUE
+                            }
+                        },
+                        onHeightPxChanged = { titleHeightPx = it },
+                        modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 10.dp),
+                    )
+                }
+            }
             item(key = "mine-artists-text-filter", contentType = "mine-artists-text-filter") {
                 LibraryTextFilterSlot(state = pullDownFilterState) { showPlaceholder ->
                     LibraryTextFilter(
@@ -926,6 +1104,7 @@ internal fun MineArtistsContent(
                                 sizePx = 300,
                                 modifier = Modifier
                                     .size(44.dp)
+                                    .zoomSharedContainer("artist-cover:${artist.id}", clipShape = CircleShape)
                                     .clip(CircleShape)
                                     .background(colors.glassElevated)
                                     .border(0.5.dp, colors.borderGlass, CircleShape),

@@ -634,7 +634,7 @@ private suspend fun request(base: String, params: Map<String, String>): String? 
     }.build()
     val request = Request.Builder()
         .url(url)
-        .header("User-Agent", "Tune-Android/${BuildConfig.VERSION_NAME}")
+        .header("User-Agent", "Trove-Android/${BuildConfig.VERSION_NAME}")
         .get()
         .build()
     return TuneHttp.client(connectTimeoutMs = 4_000L, readTimeoutMs = 6_000L)

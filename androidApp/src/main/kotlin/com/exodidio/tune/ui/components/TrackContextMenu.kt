@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -99,7 +100,11 @@ data class MoodRadioMenuActions(
 
 val LocalMoodRadioMenuActions = staticCompositionLocalOf { MoodRadioMenuActions() }
 
-data class TrackContextArtist(val id: String, val name: String)
+data class TrackContextArtist(
+    val id: String,
+    val name: String,
+    val neteaseArtistId: Long? = null,
+)
 
 /** Queue-derived availability mirrors the desktop track context menu. */
 internal data class TrackContextQueueAvailability(
@@ -119,12 +124,16 @@ internal fun trackContextQueueAvailability(
 
 internal fun trackContextArtists(track: LibraryTrack): List<TrackContextArtist> {
     val root = track.metadataObject() ?: return emptyList()
-    return (root["artists"] as? JsonArray).orEmpty().mapNotNull { value ->
-        val artist = value as? JsonObject ?: return@mapNotNull null
+    val neteaseIds = NeteaseRepository.neteaseArtistIdsForTrack(track)
+    return (root["artists"] as? JsonArray).orEmpty().mapIndexedNotNull { index, value ->
+        val artist = value as? JsonObject ?: return@mapIndexedNotNull null
         val id = (artist["id"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
         val name = (artist["name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
-        TrackContextArtist(id, name).takeIf { it.id.isNotBlank() && it.name.isNotBlank() }
-    }.distinctBy(TrackContextArtist::id)
+        if (id.isBlank() || name.isBlank()) return@mapIndexedNotNull null
+        val neteaseId = neteaseIds.getOrNull(index)?.takeIf { it > 0L }
+            ?: id.toLongOrNull()?.takeIf { it > 0L }
+        TrackContextArtist(id = id, name = name, neteaseArtistId = neteaseId)
+    }.distinctBy { it.neteaseArtistId?.let { nid -> "netease:$nid" } ?: it.id }
 }
 
 sealed interface TrackContextBottomSheetRequest {
@@ -178,17 +187,26 @@ fun TrackContextMenu(
     playlists: List<LibraryPlaylist> = emptyList(),
     onPlaylistMembershipChange: (playlistId: String, trackIds: List<String>, add: Boolean) -> Unit = { _, _, _ -> },
     onCreatePlaylistRequested: (trackIds: List<String>) -> Unit = {},
-    anchor: @Composable () -> Unit,
+    anchorBoundsInRoot: Rect? = null,
+    anchor: @Composable () -> Unit = {},
 ) {
     val hapticFeedback = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val menuOrigin = remember { TrackRowMenuOrigin() }
+    // 点“更多”按钮时从按钮位置展开；长按整行时从行中心展开。统一不播球形形变。
+    val openedFromMore = expanded && menuOrigin.openedFromMore
+    val morphAnchorBounds = anchorBoundsInRoot ?: if (openedFromMore) {
+        menuOrigin.moreButtonBounds
+    } else {
+        null
+    }
     val defaultHide: (LibraryTrack) -> Unit = { hiddenTrack ->
         scope.launch { AndroidSyncRuntime.syncStore.setHidden(hiddenTrack.id, true) }
         AndroidPlaybackRuntime.controller().removeFromQueue(hiddenTrack.id)
     }
     var detailSheet by remember(track.id) { mutableStateOf<TrackContextBottomSheetRequest?>(null) }
-    val artists = remember(track.metadataJson) { trackContextArtists(track) }
+    val artists = remember(track.metadataJson, track.id) { trackContextArtists(track) }
     val hasAlbum = track.albumId.isNotBlank() && track.album.isNotBlank()
     val hasArtists = track.artists.isNotBlank() && artists.isNotEmpty()
     val hasNavigationActions = actions.goToAlbum && hasAlbum || actions.goToArtists && hasArtists
@@ -241,10 +259,20 @@ fun TrackContextMenu(
         expanded = expanded && detailSheet == null,
         onDismissRequest = dismissAll,
         modifier = modifier,
-        width = 272.dp,
+        width = 220.dp,
         offset = DpOffset(x = (-8).dp, y = 8.dp),
         hazeState = hazeState,
-        anchor = anchor,
+        anchorBoundsInRoot = morphAnchorBounds,
+        morphFromAnchor = true,
+        morphAnchorCenter = true,
+        morphBall = false,
+        anchor = {
+            androidx.compose.runtime.CompositionLocalProvider(
+                LocalTrackRowMenuOrigin provides menuOrigin,
+            ) {
+                anchor()
+            }
+        },
     ) {
         val entries = buildList {
             if (actions.removeFromQueue) {
@@ -347,15 +375,32 @@ fun TrackContextMenu(
                 }
             })
             if (actions.goToArtists && hasArtists) {
-                if (neteaseArtistId != null) {
-                    val name = artists.firstOrNull()?.name.orEmpty()
-                    add(ContextActionMenuEntry.Action(stringResource(R.string.track_context_go_to_artist, name), MaterialSymbols.Person) {
-                        presentAfterFullscreenCloses { neteaseEntityActions.onOpenArtist(neteaseArtistId, name) }
-                    })
-                } else if (artists.size == 1) {
-                    add(ContextActionMenuEntry.Action(stringResource(R.string.track_context_go_to_artist, artists.single().name), MaterialSymbols.Person) { presentAfterFullscreenCloses { onGoToArtist(artists.single()) } })
+                if (artists.size == 1) {
+                    val singleArtist = artists.single()
+                    val singleNeteaseId = singleArtist.neteaseArtistId ?: neteaseArtistId
+                    add(
+                        ContextActionMenuEntry.Action(
+                            stringResource(R.string.track_context_go_to_artist, singleArtist.name),
+                            MaterialSymbols.Person,
+                        ) {
+                            presentAfterFullscreenCloses {
+                                if (singleNeteaseId != null) {
+                                    neteaseEntityActions.onOpenArtist(singleNeteaseId, singleArtist.name)
+                                } else {
+                                    onGoToArtist(singleArtist)
+                                }
+                            }
+                        },
+                    )
                 } else {
-                    add(ContextActionMenuEntry.Action(stringResource(R.string.track_context_go_to_artists), MaterialSymbols.People) { requestBottomSheet(TrackContextBottomSheetRequest.Artists(artists)) })
+                    add(
+                        ContextActionMenuEntry.Action(
+                            stringResource(R.string.track_context_go_to_artists),
+                            MaterialSymbols.People,
+                        ) {
+                            requestBottomSheet(TrackContextBottomSheetRequest.Artists(artists))
+                        },
+                    )
                 }
             }
             if (actions.removeFromPlaylist) {
@@ -404,7 +449,16 @@ fun TrackContextMenu(
         TrackContextBottomSheet(
             request = request,
             onDismiss = dismissAll,
-            onArtistSelected = { artist -> presentAfterFullscreenCloses { onGoToArtist(artist) } },
+            onArtistSelected = { artist ->
+                presentAfterFullscreenCloses {
+                    val neteaseId = artist.neteaseArtistId
+                    if (neteaseId != null && neteaseId > 0L) {
+                        neteaseEntityActions.onOpenArtist(neteaseId, artist.name)
+                    } else {
+                        onGoToArtist(artist)
+                    }
+                }
+            },
             playlists = playlists,
             onPlaylistMembershipChange = onPlaylistMembershipChange,
             onCreatePlaylistRequested = onCreatePlaylistRequested,

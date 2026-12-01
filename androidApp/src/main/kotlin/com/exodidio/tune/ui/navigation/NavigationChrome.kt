@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -29,6 +30,7 @@ import com.exodidio.tune.player.PlaybackState
 import com.exodidio.tune.player.PlaybackQueueSnapshot
 
 private val FloatingNavigationRetreatClearance = 16.dp
+private val CompactNavigationStartClearance = 20.dp
 
 internal fun navigationBarRetreatOffsetPx(
     expansionProgress: Float,
@@ -39,6 +41,29 @@ internal fun navigationBarRetreatOffsetPx(
     val progress = if (expansionProgress.isFinite()) expansionProgress.coerceIn(0f, 1f) else 0f
     val totalTravel = (navigationHeightPx + bottomPaddingPx + clearancePx).coerceAtLeast(0f)
     return totalTravel * progress
+}
+
+internal fun compactNavigationRetreatProgress(expansionProgress: Float): Float {
+    val progress = if (expansionProgress.isFinite()) expansionProgress.coerceIn(0f, 1f) else 0f
+    val remaining = 1f - progress
+    return 1f - remaining * remaining
+}
+
+internal fun compactNavigationRetreatOffsetPx(
+    expansionProgress: Float,
+    navigationWidthPx: Float,
+    navigationHeightPx: Float,
+    startPaddingPx: Float,
+    bottomPaddingPx: Float,
+    clearancePx: Float,
+): Offset {
+    val retreatProgress = compactNavigationRetreatProgress(expansionProgress)
+    val horizontalTravel = (navigationWidthPx + startPaddingPx + clearancePx).coerceAtLeast(0f)
+    val verticalTravel = (navigationHeightPx + bottomPaddingPx + clearancePx).coerceAtLeast(0f)
+    return Offset(
+        x = -horizontalTravel * retreatProgress,
+        y = verticalTravel * retreatProgress,
+    )
 }
 
 internal fun PlaybackState.showsMiniPlayer(): Boolean = when (this) {
@@ -68,6 +93,7 @@ internal fun NavigationChrome(
     fullScreenExpansionProgress: Float = 0f,
     bottomPadding: Dp = FloatingNavigationMinBottomClearance,
     onMiniPlayerBoundsChanged: (MiniPlayerTransitionBounds) -> Unit = {},
+    pillHost: NavPillMotionHost? = null,
     modifier: Modifier = Modifier,
 ) {
     val isCompact = compact && playbackState.showsMiniPlayer()
@@ -155,17 +181,31 @@ internal fun NavigationChrome(
                 fullNavigationContentAlpha = fullNavigationContentAlpha,
                 onCompactClick = onExpandClick,
                 height = navigationHeight,
-                stableGlassWidth = maxWidth,
+                pillHost = pillHost,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .width(navigationWidth)
                     .graphicsLayer {
-                        translationY = navigationBarRetreatOffsetPx(
-                            expansionProgress = fullScreenExpansionProgress,
-                            navigationHeightPx = navigationHeight.toPx(),
-                            bottomPaddingPx = bottomPadding.toPx(),
-                            clearancePx = FloatingNavigationRetreatClearance.toPx(),
-                        )
+                        if (isCompact) {
+                            val compactOffset = compactNavigationRetreatOffsetPx(
+                                expansionProgress = fullScreenExpansionProgress,
+                                navigationWidthPx = navigationWidth.toPx(),
+                                navigationHeightPx = navigationHeight.toPx(),
+                                startPaddingPx = CompactNavigationStartClearance.toPx(),
+                                bottomPaddingPx = bottomPadding.toPx(),
+                                clearancePx = FloatingNavigationRetreatClearance.toPx(),
+                            )
+                            translationX = compactOffset.x
+                            translationY = compactOffset.y
+                        } else {
+                            translationX = 0f
+                            translationY = navigationBarRetreatOffsetPx(
+                                expansionProgress = fullScreenExpansionProgress,
+                                navigationHeightPx = navigationHeight.toPx(),
+                                bottomPaddingPx = bottomPadding.toPx(),
+                                clearancePx = FloatingNavigationRetreatClearance.toPx(),
+                            )
+                        }
                     },
             )
         }

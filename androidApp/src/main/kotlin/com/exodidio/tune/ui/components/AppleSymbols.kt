@@ -48,7 +48,7 @@ internal val TuneSfSubsetOnlyCodePoints = setOf(0x101411, 0x10163F, 0x10173E, 0x
 private sealed interface AppleGlyphSpec {
     data class DrawableRes(val resId: Int, val visualScale: Float = 0.75f) : AppleGlyphSpec
     data class VectorKind(val kind: VectorSymbolKind) : AppleGlyphSpec
-    data class SfCodePoint(val codePoint: Int) : AppleGlyphSpec
+    data class SfCodePoint(val codePoint: Int, val filledCodePoint: Int? = null) : AppleGlyphSpec
 }
 
 private enum class VectorSymbolKind {
@@ -137,7 +137,40 @@ private val AppleSymbolMappings: Map<String, AppleGlyphSpec> = mapOf(
     MaterialSymbols.StylusFountainPen to AppleGlyphSpec.SfCodePoint(0x10173E),
     MaterialSymbols.Edit to AppleGlyphSpec.SfCodePoint(0x10173E),
     MaterialSymbols.Delete to AppleGlyphSpec.SfCodePoint(0x100211),
+    MaterialSymbols.Checklist to AppleGlyphSpec.SfCodePoint(0x1008E9),
+    MaterialSymbols.SelectAll to AppleGlyphSpec.SfCodePoint(0x100062, filledCodePoint = 0x100063),
     MaterialSymbols.FileExport to AppleGlyphSpec.SfCodePoint(0x100202),
+    // 分类图标复用已有 SF 字形，避免扩充字体子集。
+    MaterialSymbols.Public to AppleGlyphSpec.SfCodePoint(0x10173E),
+    MaterialSymbols.Forest to AppleGlyphSpec.SfCodePoint(0x1001BF),
+    MaterialSymbols.Spa to AppleGlyphSpec.SfCodePoint(0x1001BF),
+    MaterialSymbols.Piano to AppleGlyphSpec.SfCodePoint(0x10046A),
+    MaterialSymbols.Agriculture to AppleGlyphSpec.SfCodePoint(0x1001BF),
+    MaterialSymbols.HistoryEdu to AppleGlyphSpec.SfCodePoint(0x10173E),
+    MaterialSymbols.WbSunny to AppleGlyphSpec.SfCodePoint(0x100174),
+    MaterialSymbols.DarkMode to AppleGlyphSpec.SfCodePoint(0x100174),
+    MaterialSymbols.Nightlight to AppleGlyphSpec.SfCodePoint(0x100174),
+    MaterialSymbols.MenuBook to AppleGlyphSpec.SfCodePoint(0x10173E),
+    MaterialSymbols.Work to AppleGlyphSpec.SfCodePoint(0x1002F2),
+    MaterialSymbols.Bedtime to AppleGlyphSpec.SfCodePoint(0x100174),
+    MaterialSymbols.LocalCafe to AppleGlyphSpec.SfCodePoint(0x1002F2),
+    MaterialSymbols.Train to AppleGlyphSpec.SfCodePoint(0x1008B9),
+    MaterialSymbols.DirectionsCar to AppleGlyphSpec.SfCodePoint(0x1008B9),
+    MaterialSymbols.DirectionsRun to AppleGlyphSpec.SfCodePoint(0x10026D),
+    MaterialSymbols.Flight to AppleGlyphSpec.SfCodePoint(0x1008B9),
+    MaterialSymbols.DirectionsWalk to AppleGlyphSpec.SfCodePoint(0x10026D),
+    MaterialSymbols.LocalBar to AppleGlyphSpec.SfCodePoint(0x1002F2),
+    MaterialSymbols.History to AppleGlyphSpec.SfCodePoint(0x100148),
+    MaterialSymbols.Eco to AppleGlyphSpec.SfCodePoint(0x1001BF),
+    MaterialSymbols.SelfImprovement to AppleGlyphSpec.SfCodePoint(0x10026D),
+    MaterialSymbols.SentimentSatisfied to AppleGlyphSpec.SfCodePoint(0x100324),
+    MaterialSymbols.Movie to AppleGlyphSpec.SfCodePoint(0x100284),
+    MaterialSymbols.Animation to AppleGlyphSpec.SfCodePoint(0x1007BF),
+    MaterialSymbols.ChildCare to AppleGlyphSpec.SfCodePoint(0x10026D),
+    MaterialSymbols.School to AppleGlyphSpec.SfCodePoint(0x10173E),
+    MaterialSymbols.SportsEsports to AppleGlyphSpec.SfCodePoint(0x100284),
+    MaterialSymbols.Wifi to AppleGlyphSpec.SfCodePoint(0x1008B9),
+    MaterialSymbols.Flag to AppleGlyphSpec.SfCodePoint(0x1002F2),
 )
 
 internal fun appleSymbolSupports(symbol: String): Boolean = symbol in AppleSymbolMappings
@@ -245,7 +278,7 @@ internal fun AppleSymbol(
             )
         }
         is AppleGlyphSpec.SfCodePoint -> AppleSfGlyphIcon(
-            codePoint = spec.codePoint,
+            codePoint = if (filled && spec.filledCodePoint != null) spec.filledCodePoint else spec.codePoint,
             modifier = semanticsModifier,
             size = size,
             color = tint,

@@ -29,8 +29,9 @@ internal data class DynamicBackdropSettings(
     /**
      * 网格形变候选池：0..5 = Apple A-F，6 = Plain 3x3，7 = 随机 6x6。
      * 每次换封面用歌曲名哈希从勾选项里选取。
+     * 默认只勾 Plain 3x3。
      */
-    val meshPresetPool: Set<Int> = (0..7).toSet(),
+    val meshPresetPool: Set<Int> = setOf(6),
     val titaniumGrain: Float = 0.7f,
     val titaniumSparkle: Float = 0.75f,
     val titaniumSheen: Float = 0.5f,

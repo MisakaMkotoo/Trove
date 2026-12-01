@@ -77,6 +77,7 @@ internal fun LibraryFoldersContent(
         contentPadding = listPadding,
         modifier = modifier,
         dividerTestTag = "folder-row-divider",
+        headerTitle = stringResource(R.string.library_folders),
         filterKey = "folders",
         filterActive = uiState.filterQuery.isNotBlank(),
         filterContent = {

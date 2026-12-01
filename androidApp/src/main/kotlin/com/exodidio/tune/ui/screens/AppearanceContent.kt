@@ -60,7 +60,7 @@ import kotlin.math.roundToInt
 internal fun AppearanceContent(
     themeMode: ThemeMode,
     onThemeModeSelected: (ThemeMode) -> Unit,
-    accentColor: ThemeAccentColor = ThemeAccentColor.Red,
+    accentColor: ThemeAccentColor = ThemeAccentColor.Blue,
     onAccentColorSelected: (ThemeAccentColor) -> Unit = {},
     reduceTransparency: Boolean,
     onReduceTransparencyChanged: (Boolean) -> Unit,
@@ -84,9 +84,11 @@ internal fun AppearanceContent(
     onKeepScreenOnChanged: (Boolean) -> Unit = {},
     lyricsFontLevel: Int = 1,
     onLyricsFontLevelChanged: (Int) -> Unit = {},
-    iconStyle: IconStyle = IconStyle.Material,
+    iconStyle: IconStyle = IconStyle.Apple,
     onIconStyleSelected: (IconStyle) -> Unit = {},
-    controlStyle: ControlStyle = ControlStyle.Frosted,
+    featuredCardStyle: com.exodidio.tune.settings.FeaturedCardStyle = com.exodidio.tune.settings.FeaturedCardStyle.Pixel,
+    onFeaturedCardStyleSelected: (com.exodidio.tune.settings.FeaturedCardStyle) -> Unit = {},
+    controlStyle: ControlStyle = ControlStyle.LiquidGlass,
     onControlStyleSelected: (ControlStyle) -> Unit = {},
     liquidGlassBlurDp: Float = DefaultLiquidGlassBlurDp,
     onLiquidGlassBlurDpChanged: (Float) -> Unit = {},
@@ -120,6 +122,16 @@ internal fun AppearanceContent(
                 },
                 selectedValue = iconStyle,
                 onValueSelected = onIconStyleSelected,
+                hazeState = hazeState,
+            )
+            ActionListDivider(style = ActionListDividerStyle.FullWidth)
+            Selection(
+                labelRes = R.string.appearance_featured_card_style_title,
+                options = com.exodidio.tune.settings.FeaturedCardStyle.entries.map { style ->
+                    SelectionOption(value = style, labelRes = style.labelRes)
+                },
+                selectedValue = featuredCardStyle,
+                onValueSelected = onFeaturedCardStyleSelected,
                 hazeState = hazeState,
             )
             ActionListDivider(style = ActionListDividerStyle.FullWidth)

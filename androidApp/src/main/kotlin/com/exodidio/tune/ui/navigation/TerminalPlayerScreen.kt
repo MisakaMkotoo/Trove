@@ -32,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -95,7 +96,33 @@ private data class TerminalLogEntry(
     val tone: TerminalLogTone = TerminalLogTone.Normal,
     val trackId: String? = null,
     val seekMs: Long? = null,
+    val fromQueueListing: Boolean = true,
+    val listingTrackIds: List<String> = emptyList(),
 )
+
+internal data class TerminalTrackListing(
+    val trackIds: List<String> = emptyList(),
+    val fromQueue: Boolean = true,
+)
+
+internal fun shouldUseQueueSelectForTerminalTrack(
+    trackId: String,
+    fromQueueListing: Boolean,
+    activeQueueTrackIds: List<String>,
+): Boolean = fromQueueListing && trackId in activeQueueTrackIds
+
+internal fun resolveTerminalPlayRequest(
+    trackId: String,
+    contextTrackIds: List<String>,
+): Pair<List<String>, Int> {
+    val distinctContext = contextTrackIds.distinct()
+    val idx = distinctContext.indexOf(trackId)
+    return if (idx >= 0) {
+        distinctContext to idx
+    } else {
+        listOf(trackId) to 0
+    }
+}
 
 internal sealed interface TerminalCommand {
     data object Empty : TerminalCommand
@@ -325,11 +352,9 @@ internal fun TerminalPlayerScreen(
         }
     }
 
-    val statePositionMs = when (playbackState) {
-        is PlaybackState.Playing -> playbackState.positionMs
-        is PlaybackState.Paused -> playbackState.positionMs
-        else -> 0L
-    }
+    // 位置不再随页面级状态下发，这里单独订阅高频位置流。
+    val statePositionMs by com.exodidio.tune.player.AndroidPlaybackRuntime.controller()
+        .positionMs.collectAsStateWithLifecycle()
     val durationMs = when (playbackState) {
         is PlaybackState.Playing -> playbackState.durationMs
         is PlaybackState.Paused -> playbackState.durationMs
@@ -464,8 +489,14 @@ internal fun TerminalPlayerScreen(
             ),
         )
     }
-    var lastListedTrackIds by remember(queue.activeTrackIds) {
-        mutableStateOf(queue.activeTrackIds)
+    var lastListing by remember {
+        mutableStateOf(TerminalTrackListing(trackIds = queue.activeTrackIds, fromQueue = true))
+    }
+    var hasExplicitListing by remember { mutableStateOf(false) }
+    LaunchedEffect(queue.activeTrackIds) {
+        if (!hasExplicitListing) {
+            lastListing = TerminalTrackListing(trackIds = queue.activeTrackIds, fromQueue = true)
+        }
     }
 
     fun appendLog(
@@ -473,6 +504,8 @@ internal fun TerminalPlayerScreen(
         tone: TerminalLogTone = TerminalLogTone.Normal,
         trackId: String? = null,
         seekMs: Long? = null,
+        fromQueueListing: Boolean = true,
+        listingTrackIds: List<String> = emptyList(),
     ) {
         val entry = TerminalLogEntry(
             id = nextLogId++,
@@ -480,10 +513,25 @@ internal fun TerminalPlayerScreen(
             tone = tone,
             trackId = trackId,
             seekMs = seekMs,
+            fromQueueListing = fromQueueListing,
+            listingTrackIds = listingTrackIds,
         )
         logs.add(entry)
         if (logs.size > TerminalMaxLogEntries) {
             logs.removeRange(0, logs.size - TerminalMaxLogEntries)
+        }
+    }
+
+    fun playTerminalSelection(
+        trackId: String,
+        fromQueueListing: Boolean,
+        contextTrackIds: List<String>,
+    ) {
+        if (shouldUseQueueSelectForTerminalTrack(trackId, fromQueueListing, queue.activeTrackIds)) {
+            playback.onQueueTrackSelected(trackId)
+        } else {
+            val (tracks, index) = resolveTerminalPlayRequest(trackId, contextTrackIds)
+            playback.onPlayTracks(tracks, index)
         }
     }
 
@@ -564,7 +612,8 @@ internal fun TerminalPlayerScreen(
                 } else {
                     val start = (queue.currentIndex - 8).coerceAtLeast(0)
                     val end = (start + 30).coerceAtMost(ids.size)
-                    lastListedTrackIds = ids
+                    hasExplicitListing = true
+                    lastListing = TerminalTrackListing(trackIds = ids, fromQueue = true)
                     appendLog("QUEUE [${ids.size} tracks, showing ${start + 1}..$end]:", TerminalLogTone.Cyan)
                     for (idx in start until end) {
                         val id = ids[idx]
@@ -576,6 +625,8 @@ internal fun TerminalPlayerScreen(
                             text = String.format(Locale.US, "%s%3d. %s%s", mark, idx + 1, title, artist),
                             tone = if (idx == queue.currentIndex) TerminalLogTone.Bright else TerminalLogTone.Normal,
                             trackId = id,
+                            fromQueueListing = true,
+                            listingTrackIds = ids,
                         )
                     }
                 }
@@ -592,7 +643,9 @@ internal fun TerminalPlayerScreen(
                     }
                 }
                 val shown = matches.take(30)
-                lastListedTrackIds = shown.map { it.id }
+                val listedIds = shown.map { it.id }
+                hasExplicitListing = true
+                lastListing = TerminalTrackListing(trackIds = listedIds, fromQueue = false)
                 if (shown.isEmpty()) {
                     appendLog("NO MATCHES FOR '${cmd.query}'", TerminalLogTone.Warn)
                 } else {
@@ -603,17 +656,23 @@ internal fun TerminalPlayerScreen(
                             text = String.format(Locale.US, " %3d. %s%s", idx + 1, tr.title, artist),
                             tone = if (tr.id == activeItem?.trackId) TerminalLogTone.Bright else TerminalLogTone.Normal,
                             trackId = tr.id,
+                            fromQueueListing = false,
+                            listingTrackIds = listedIds,
                         )
                     }
                 }
             }
             is TerminalCommand.PlayIndex -> {
-                val targetId = lastListedTrackIds.getOrNull(cmd.oneBasedIndex - 1)
+                val targetId = lastListing.trackIds.getOrNull(cmd.oneBasedIndex - 1)
                 if (targetId == null) {
-                    appendLog("ERR index #${cmd.oneBasedIndex} out of range (1..${lastListedTrackIds.size})", TerminalLogTone.Error)
+                    appendLog("ERR index #${cmd.oneBasedIndex} out of range (1..${lastListing.trackIds.size})", TerminalLogTone.Error)
                 } else {
-                    playback.onQueueTrackSelected(targetId)
-                    val tr = trackById[targetId]
+                    playTerminalSelection(
+                        trackId = targetId,
+                        fromQueueListing = lastListing.fromQueue,
+                        contextTrackIds = lastListing.trackIds,
+                    )
+                    val tr = trackById[targetId] ?: AndroidSyncRuntime.syncStore.trackForPlayback(targetId)
                     appendLog("-> PLAY #${cmd.oneBasedIndex}: ${tr?.title ?: targetId}", TerminalLogTone.Dim)
                 }
             }
@@ -905,7 +964,11 @@ internal fun TerminalPlayerScreen(
                     }
                     val clickableModifier = when {
                         entry.trackId != null -> Modifier.clickable {
-                            playback.onQueueTrackSelected(entry.trackId)
+                            playTerminalSelection(
+                                trackId = entry.trackId,
+                                fromQueueListing = entry.fromQueueListing,
+                                contextTrackIds = entry.listingTrackIds,
+                            )
                             appendLog("-> PLAY ${entry.text.trim()}", TerminalLogTone.Dim)
                         }
                         entry.seekMs != null -> Modifier.clickable {

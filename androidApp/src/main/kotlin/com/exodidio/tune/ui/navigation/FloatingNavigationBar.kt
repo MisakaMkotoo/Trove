@@ -71,6 +71,7 @@ import com.exodidio.tune.ui.components.LocalControlStyle
 import com.exodidio.tune.ui.components.LocalLiquidGlassBlurDp
 import com.exodidio.tune.ui.components.LocalReduceMotion
 import com.exodidio.tune.ui.components.MaterialSymbol
+import com.exodidio.tune.ui.components.TuneNavigationTabMotion
 import com.exodidio.tune.ui.components.TuneNavigationTabMotionDefaults
 import com.exodidio.tune.ui.components.computePlatterDragTranslationX
 import com.exodidio.tune.ui.components.computePlatterPuffSpec
@@ -148,6 +149,22 @@ internal fun computeDockDragFeedback(
     )
 }
 
+/** 底栏滑块动画状态的宿主：由 App 持有，底栏组合重建也不会丢失动画。 */
+@androidx.compose.runtime.Stable
+internal class NavPillMotionHost(
+    density: androidx.compose.ui.unit.Density,
+    reduceMotion: Boolean,
+    scope: kotlinx.coroutines.CoroutineScope,
+) {
+    val motion = TuneNavigationTabMotion(
+        scope = scope,
+        density = density,
+        isTopBar = false,
+        reduceMotion = reduceMotion,
+    )
+    var lastCommittedSlot: Int? = null
+}
+
 @Composable
 internal fun FloatingNavigationBar(
     selectedDestination: AppDestination,
@@ -159,7 +176,7 @@ internal fun FloatingNavigationBar(
     fullNavigationContentAlpha: Float = 1f,
     onCompactClick: () -> Unit = {},
     height: Dp = FloatingNavigationHeight,
-    stableGlassWidth: Dp? = null,
+    pillHost: NavPillMotionHost? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalTuneColors.current
@@ -236,14 +253,8 @@ internal fun FloatingNavigationBar(
                 .then(highlight?.gestureModifier ?: Modifier),
         ) {
             Box(
-                modifier = if (stableGlassWidth == null || isExpanded) {
-                    Modifier.fillMaxSize()
-                } else {
-                    Modifier
-                        .align(Alignment.CenterStart)
-                        .requiredWidth(stableGlassWidth)
-                        .requiredHeight(FloatingNavigationHeight)
-                }
+                modifier = Modifier
+                    .fillMaxSize()
                     .tuneLiquidGlassBackground(
                         hazeState = hazeState,
                         colors = colors,
@@ -315,22 +326,31 @@ internal fun FloatingNavigationBar(
                     val currentOnDestinationSelected by rememberUpdatedState(onDestinationSelected)
                     val currentSelectedSlot by rememberUpdatedState(selectedSlot)
                     var isInteracting by remember { mutableStateOf(false) }
-                    var lastCommittedSlot by remember { mutableStateOf<Int?>(null) }
+                    var localLastSlot by remember { mutableStateOf<Int?>(null) }
+                    fun committedSlot(): Int? = pillHost?.lastCommittedSlot ?: localLastSlot
+                    fun commitSlot(value: Int) {
+                        pillHost?.lastCommittedSlot = value
+                        localLastSlot = value
+                    }
 
-                    val tabMotion = rememberTuneNavigationTabMotion(
-                        isTopBar = false,
-                        reduceMotion = reduceMotion,
-                    )
+                    val tabMotion = if (pillHost != null) {
+                        pillHost.motion
+                    } else {
+                        rememberTuneNavigationTabMotion(
+                            isTopBar = false,
+                            reduceMotion = reduceMotion,
+                        )
+                    }
 
                     LaunchedEffect(selectedSlot, itemWidthPx, maxCenterPx, trackHeightPx, isInteracting) {
                         tabMotion.updateTrackHeight(trackHeightPx)
                         if (!isInteracting) {
-                            val previousSlot = lastCommittedSlot
+                            val previousSlot = committedSlot()
                             if (previousSlot == null) {
                                 tabMotion.snapTo(targetCenterPx, itemWidthPx, trackHeightPx)
-                                lastCommittedSlot = selectedSlot
+                                commitSlot(selectedSlot)
                             } else if (previousSlot != selectedSlot) {
-                                lastCommittedSlot = selectedSlot
+                                commitSlot(selectedSlot)
                                 if (!reduceMotion && abs(tabMotion.targetCenterPx - targetCenterPx) > 1f) {
                                     tabMotion.press()
                                     tabMotion.moveTo(targetCenterPx, itemWidthPx, trackHeightPx)
@@ -347,8 +367,8 @@ internal fun FloatingNavigationBar(
                         }
                     }
 
-                    val activeCenterPx = if (lastCommittedSlot == null) targetCenterPx else tabMotion.centerPx
-                    val activeWidthPx = if (lastCommittedSlot == null) itemWidthPx else tabMotion.widthPx
+                    val activeCenterPx = if (committedSlot() == null) targetCenterPx else tabMotion.centerPx
+                    val activeWidthPx = if (committedSlot() == null) itemWidthPx else tabMotion.widthPx
                     val lensPressProgress = if (canUseKyantLens) safeGlassProgress(tabMotion.pressProgress) else 0f
                     val liftGrowthDp = TuneNavigationTabMotionDefaults.LiftGrowthDp.dp * lensPressProgress
                     val liftGrowthPx = with(density) { liftGrowthDp.toPx() }

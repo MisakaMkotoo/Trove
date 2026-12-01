@@ -197,7 +197,7 @@ class AppNavigationTest {
                             ),
                         ),
                         playlists = LibraryPlaylistsModel(
-                            availablePlaylists = listOf(LibraryPlaylist("playlist-1", "Road trip", emptyList(), "{}")),
+                            availablePlaylists = listOf(LibraryPlaylist(id = "playlist-1", name = "Road trip", trackIds = emptyList(), metadataJson = "{}")),
                         ),
                     ),
                 ),
@@ -910,4 +910,5 @@ private fun reduceAppState(state: AppUiState, intent: AppIntent): AppUiState = w
     is AppIntent.SetThemeMode -> state.copy(themeMode = intent.themeMode)
     is AppIntent.SetReduceTransparency -> state.copy(reduceTransparency = intent.enabled)
     is AppIntent.OpenExternalUrl -> state
+    else -> state
 }

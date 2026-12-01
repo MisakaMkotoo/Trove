@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -25,6 +26,7 @@ import com.exodidio.tune.ui.components.MaterialSymbols
 import androidx.compose.ui.platform.testTag
 import com.exodidio.tune.ui.components.InsetListDivider
 import com.exodidio.tune.ui.components.GenreContextMenu
+import com.exodidio.tune.ui.components.ReportLazyListHeaderScroll
 import com.exodidio.tune.ui.components.TrackContextBottomSheetRequest
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +52,7 @@ internal fun GenreDetailsContent(
     onAlbumClick: (LibraryAlbum) -> Unit = {},
     playbackQueue: PlaybackQueueSnapshot = PlaybackQueueSnapshot(),
 ) {
+    ReportLazyListHeaderScroll(listState = listState, hasTitle = false)
     val genre = uiState.genre
     if (genre == null) {
         HeroCard(
@@ -61,13 +64,21 @@ internal fun GenreDetailsContent(
         return
     }
     var menuExpanded by remember(genre.id) { mutableStateOf(false) }
+    val heroOverscroll = rememberOverscrollEffect()
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         state = listState,
         contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()),
+        overscrollEffect = heroOverscroll,
     ) {
         item("hero") {
-            ArtworkHeroBackdrop(null, Modifier.fillMaxWidth(), onHeroColorChanged, reduceTransparency = reduceTransparency) {
+            ArtworkHeroBackdrop(
+                null,
+                Modifier.fillMaxWidth(),
+                onHeroColorChanged,
+                reduceTransparency = reduceTransparency,
+                overscrollEffect = heroOverscroll,
+            ) {
                 GenreContextMenu(
                     trackIds = uiState.tracks.map { it.id },
                     expanded = menuExpanded,
@@ -111,6 +122,7 @@ internal fun GenreDetailsContent(
                 artist = album.artist.ifBlank { stringResource(R.string.album_unknown_artist) },
                 artworkPath = album.artworkPath,
                 onClick = { onAlbumClick(album) },
+                zoomKey = "album-cover:${album.id}",
             )
             InsetListDivider(Modifier.testTag(GenreAlbumDividerTag))
         }

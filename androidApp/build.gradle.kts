@@ -117,6 +117,7 @@ dependencies {
     implementation(libs.androidx.media3.database)
     implementation(libs.androidx.documentfile)
     implementation(libs.androidx.lifecycle.runtimeCompose)
+    implementation(libs.androidx.lifecycle.viewmodelCompose)
     implementation(libs.androidx.lifecycle.viewmodelKtx)
 
     implementation(libs.compose.material3)
@@ -128,8 +129,11 @@ dependencies {
     implementation(libs.kyant0.shapes)
     implementation(libs.kyant0.capsule)
     implementation(libs.androidx.palette)
+    // 运行时安装随包下发的 baseline profile（无线安装/侧载场景也能触发 AOT 编译）。
+    implementation(libs.androidx.profileinstaller)
     implementation(libs.androidx.webkit)
     implementation(libs.coil.compose)
+    implementation(libs.coil.gif)
     implementation(libs.coil.network.okhttp)
     implementation(libs.hyper.focus.api)
     implementation(libs.lyricon.provider)

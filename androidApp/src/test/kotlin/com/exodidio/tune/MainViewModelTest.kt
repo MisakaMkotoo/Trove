@@ -313,6 +313,7 @@ class MainViewModelTest {
         val store = FakeThemeModeStore()
         val viewModel = MainViewModel(store)
         activateState(viewModel)
+        advanceUntilIdle()
 
         viewModel.dispatch(AppIntent.SelectDestination(AppDestination.Mine))
         advanceUntilIdle()
@@ -335,6 +336,7 @@ class MainViewModelTest {
         val store = FakeThemeModeStore()
         val viewModel = MainViewModel(store)
         activateState(viewModel)
+        advanceUntilIdle()
 
         viewModel.dispatch(AppIntent.SelectDestination(AppDestination.Mine))
         viewModel.dispatch(AppIntent.OpenSettings)
@@ -393,6 +395,8 @@ private class FakeThemeModeStore(initialThemeMode: ThemeMode = ThemeMode.System)
     override val liquidGlassBlurDp: Flow<Float> = mutableLiquidGlassBlurDp
     override val accentColor: Flow<ThemeAccentColor> = mutableAccentColor
     override val mergeMineAndLibrary: Flow<Boolean> = mutableMergeMineAndLibrary
+    override val featuredCardStyle: Flow<com.exodidio.tune.settings.FeaturedCardStyle> =
+        kotlinx.coroutines.flow.MutableStateFlow(com.exodidio.tune.settings.FeaturedCardStyle.Smooth)
     val savedModes = mutableListOf<ThemeMode>()
     val savedReduceTransparencyValues = mutableListOf<Boolean>()
     val savedAccentColors = mutableListOf<ThemeAccentColor>()
@@ -434,4 +438,6 @@ private class FakeThemeModeStore(initialThemeMode: ThemeMode = ThemeMode.System)
         savedMergeMineAndLibrary += enabled
         mutableMergeMineAndLibrary.value = enabled
     }
+
+    override suspend fun setFeaturedCardStyle(style: com.exodidio.tune.settings.FeaturedCardStyle) {}
 }

@@ -115,15 +115,49 @@ object MaterialSymbols {
     const val StylusFountainPen = "stylus_fountain_pen"
     const val Edit = "edit"
     const val Delete = "delete"
+    const val Checklist = "checklist"
+    const val SelectAll = "select_all"
     /** Duplicate copies entry. Aliases the proven "group" glyph (new ligatures risk tofu). */
     const val Duplicates = "group"
     /** Import a playlist from a file (M3U). Aliased to a proven glyph to avoid tofu on un-subset ligatures. */
     const val FileImport = "playlist_add"
     /** Export a playlist to a file (M3U). Aliased to a proven glyph to avoid tofu on un-subset ligatures. */
     const val FileExport = "content_copy"
+
+    // 歌单分类图标（网易云分类没有图标接口，这里用语义化符号本地映射）。
+    const val Public = "public"
+    const val Forest = "forest"
+    const val Spa = "spa"
+    const val Piano = "piano"
+    const val Agriculture = "agriculture"
+    const val HistoryEdu = "history_edu"
+    const val WbSunny = "wb_sunny"
+    const val DarkMode = "dark_mode"
+    const val Nightlight = "nightlight"
+    const val MenuBook = "menu_book"
+    const val Work = "work"
+    const val Bedtime = "bedtime"
+    const val LocalCafe = "local_cafe"
+    const val Train = "train"
+    const val DirectionsCar = "directions_car"
+    const val DirectionsRun = "directions_run"
+    const val Flight = "flight"
+    const val DirectionsWalk = "directions_walk"
+    const val LocalBar = "local_bar"
+    const val History = "history"
+    const val Eco = "eco"
+    const val SelfImprovement = "self_improvement"
+    const val SentimentSatisfied = "sentiment_satisfied"
+    const val Movie = "movie"
+    const val Animation = "animation"
+    const val ChildCare = "child_care"
+    const val School = "school"
+    const val SportsEsports = "sports_esports"
+    const val Wifi = "wifi"
+    const val Flag = "flag"
 }
 
-val LocalIconStyle = staticCompositionLocalOf { IconStyle.Material }
+val LocalIconStyle = staticCompositionLocalOf { IconStyle.Apple }
 
 @Composable
 fun MaterialSymbol(

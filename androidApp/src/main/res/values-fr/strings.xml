@@ -58,7 +58,7 @@
     <string name="insight_genre_description">Graphique du temps d\'écoute par genre</string>
     <string name="insight_outcomes_description">Graphique des résultats de lecture</string>
     <string name="track_info_quality_unknown">Inconnu</string>
-    <string name="placeholder_settings">Personnalisez l\'apparence d\'Tune.</string>
+    <string name="placeholder_settings">Personnalisez l\'apparence de Trove.</string>
     <string name="appearance_title">Apparence</string>
     <string name="appearance_theme_title">Thème</string>
     <string name="appearance_reduce_transparency">Réduire la transparence</string>
@@ -117,7 +117,7 @@
     <string name="playlist_edit_title">Modifier la playlist</string>
     <string name="playlist_delete">Supprimer la playlist</string>
     <string name="playlist_delete_confirm_title">Supprimer la playlist ?</string>
-    <string name="playlist_delete_confirm_description">Cette playlist sera supprimée de votre ordinateur lors de la prochaine synchronisation.</string>
+    <string name="playlist_delete_confirm_description">Supprimer cette playlist locale ? Les fichiers audio sur votre appareil ne seront pas supprimés.</string>
     <string name="playlist_name">Nom de la playlist</string>
     <string name="playlist_choose_artwork">Choisir la pochette</string>
     <string name="playlist_clear_artwork">Effacer la pochette</string>
@@ -140,7 +140,7 @@
     </plurals>
     <string name="library_recently_added">Ajoutés récemment</string>
     <string name="library_empty_title">Aucune musique pour l\'instant</string>
-    <string name="library_empty_description">Analysez la musique de cet appareil dans Réglages → Synchro musique.</string>
+    <string name="library_empty_description">Analysez la musique de cet appareil dans Paramètres → Bibliothèque et analyse locale.</string>
     <string name="cancel">Annuler</string>
     <string name="settings_playback">Lecture</string>
     <string name="playback_settings_title">Lecture</string>
@@ -264,12 +264,12 @@
     <string name="track_info_file_size">Taille du fichier</string>
     <string name="tracks_count">%1$d morceaux</string>
     <string name="tracks_empty_title">Aucun morceau dans la bibliothèque</string>
-    <string name="tracks_empty_description">Les morceaux synchronisés apparaîtront ici une fois la synchronisation terminée.</string>
+    <string name="tracks_empty_description">Analysez la musique locale dans Paramètres → Bibliothèque et analyse locale, ou connectez une bibliothèque d\'ordinateur pour afficher les morceaux ici.</string>
     <string name="tracks_no_match_title">Aucun morceau correspondant</string>
     <string name="artist_row_more_options">Options de l\'artiste</string>
     <string name="artist_row_open">Ouvrir l\'artiste</string>
     <string name="artists_empty_title">Aucun artiste dans la bibliothèque</string>
-    <string name="artists_empty_description">Les artistes synchronisés apparaîtront ici une fois la synchronisation terminée.</string>
+    <string name="artists_empty_description">Analysez la musique locale dans Paramètres → Bibliothèque et analyse locale, ou connectez une bibliothèque d\'ordinateur pour afficher les artistes ici.</string>
     <string name="artists_no_match_title">Aucun artiste correspondant</string>
     <string name="album_row_more_options">Options de l\'album</string>
     <string name="album_display_options">Options d\'affichage des albums</string>
@@ -279,11 +279,11 @@
     <string name="album_row_open">Ouvrir l\'album</string>
     <string name="album_unknown_artist">Artiste inconnu</string>
     <string name="albums_empty_title">Aucun album dans la bibliothèque</string>
-    <string name="albums_empty_description">Les albums synchronisés apparaîtront ici une fois la synchronisation terminée.</string>
+    <string name="albums_empty_description">Analysez la musique locale dans Paramètres → Bibliothèque et analyse locale, ou connectez une bibliothèque d\'ordinateur pour afficher les albums ici.</string>
     <string name="albums_no_match_title">Aucun album correspondant</string>
     <string name="album_details_title">Album</string>
     <string name="album_details_empty_title">Album indisponible</string>
-    <string name="album_details_empty_description">Cet album n\'est plus dans la bibliothèque synchronisée.</string>
+    <string name="album_details_empty_description">Cet album n\'est plus dans votre bibliothèque.</string>
     <string name="album_details_metadata">%1$s · %2$s</string>
     <string name="album_details_metadata_with_year">%1$d · %2$s · %3$s</string>
     <plurals name="album_details_track_count">
@@ -292,7 +292,7 @@
     </plurals>
     <string name="artist_details_title">Artiste</string>
     <string name="artist_details_empty_title">Artiste indisponible</string>
-    <string name="artist_details_empty_description">Cet artiste n\'est plus dans la bibliothèque synchronisée.</string>
+    <string name="artist_details_empty_description">Cet artiste n\'est plus dans votre bibliothèque.</string>
     <string name="artist_details_summary">%1$s · %2$s</string>
     <plurals name="artist_details_album_count">
         <item quantity="one">%d album</item>
@@ -307,7 +307,7 @@
     <string name="genre_row_open">Ouvrir le genre</string>
     <string name="genre_details_title">Genre</string>
     <string name="genre_details_empty_title">Genre indisponible</string>
-    <string name="genre_details_empty_description">Ce genre n\'est plus dans la bibliothèque synchronisée.</string>
+    <string name="genre_details_empty_description">Ce genre n\'est plus dans votre bibliothèque.</string>
     <string name="genre_details_summary">%1$s · %2$s</string>
     <plurals name="genre_details_album_count">
         <item quantity="one">%d album</item>
@@ -318,13 +318,13 @@
         <item quantity="other">%d morceaux</item>
     </plurals>
     <string name="genres_empty_title">Aucun genre dans la bibliothèque</string>
-    <string name="genres_empty_description">Les genres synchronisés apparaîtront ici une fois la synchronisation terminée.</string>
+    <string name="genres_empty_description">Analysez la musique locale dans Paramètres → Bibliothèque et analyse locale, ou connectez une bibliothèque d\'ordinateur pour afficher les genres ici.</string>
     <string name="genres_no_match_title">Aucun genre correspondant</string>
     <string name="composer_row_more_options">Options du compositeur</string>
     <string name="composer_row_open">Ouvrir le compositeur</string>
     <string name="composer_details_title">Compositeur</string>
     <string name="composer_details_empty_title">Compositeur indisponible</string>
-    <string name="composer_details_empty_description">Ce compositeur n\'est plus dans la bibliothèque synchronisée.</string>
+    <string name="composer_details_empty_description">Ce compositeur n\'est plus dans votre bibliothèque.</string>
     <string name="composer_details_summary">%1$s · %2$s</string>
     <plurals name="composer_details_album_count">
         <item quantity="one">%d album</item>
@@ -335,7 +335,7 @@
         <item quantity="other">%d morceaux</item>
     </plurals>
     <string name="composers_empty_title">Aucun compositeur dans la bibliothèque</string>
-    <string name="composers_empty_description">Les compositeurs synchronisés apparaîtront ici une fois la synchronisation terminée.</string>
+    <string name="composers_empty_description">Analysez la musique locale dans Paramètres → Bibliothèque et analyse locale, ou connectez une bibliothèque d\'ordinateur pour afficher les compositeurs ici.</string>
     <string name="composers_no_match_title">Aucun compositeur correspondant</string>
     <string name="lyrics_title">Paroles</string>
     <string name="lyrics_data_sources">Sources de données</string>

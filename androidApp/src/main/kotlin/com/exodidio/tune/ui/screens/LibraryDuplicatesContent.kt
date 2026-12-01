@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.combinedClickable
@@ -26,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -48,9 +48,11 @@ import com.exodidio.tune.sync.LibraryTrack
 import com.exodidio.tune.sync.metadataObject
 import com.exodidio.tune.ui.components.HeroCard
 import com.exodidio.tune.ui.components.MaterialSymbols
+import com.exodidio.tune.ui.components.ReportLazyListHeaderScroll
 import com.exodidio.tune.ui.components.TrackContextArtist
 import com.exodidio.tune.ui.components.TrackContextBottomSheetRequest
 import com.exodidio.tune.ui.components.TrackContextMenu
+import com.exodidio.tune.ui.components.TuneScrollablePageTitle
 import com.exodidio.tune.ui.theme.LocalTuneColors
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -284,13 +286,39 @@ internal fun LibraryDuplicatesContent(
         hiddenTrackIds = hiddenTrackIds + confirmedIds.toSet()
         onTracksRemovedFromLibrary(confirmedIds)
     }
+    var titleHeightPx by remember { mutableIntStateOf(0) }
+    ReportLazyListHeaderScroll(
+        listState = listState,
+        titleHeightPx = { titleHeightPx },
+        hasTitle = true,
+    )
     if (uiState.groups.isEmpty()) {
-        Column(Modifier.fillMaxSize().padding(contentPadding), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            HeroCard(
-                symbol = MaterialSymbols.Duplicates,
-                title = stringResource(R.string.duplicates_empty_title),
-                description = stringResource(R.string.duplicates_empty_description),
-            )
+        LazyColumn(
+            state = listState,
+            modifier = modifier,
+            contentPadding = contentPadding,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            item(key = "duplicates_title", contentType = "page_title") {
+                TuneScrollablePageTitle(
+                    title = stringResource(R.string.library_duplicates),
+                    scrollOffsetPx = {
+                        if (listState.firstVisibleItemIndex == 0) {
+                            listState.firstVisibleItemScrollOffset.toFloat()
+                        } else {
+                            Float.MAX_VALUE
+                        }
+                    },
+                    onHeightPxChanged = { titleHeightPx = it },
+                )
+            }
+            item(key = "duplicates_empty", contentType = "duplicates_empty") {
+                HeroCard(
+                    symbol = MaterialSymbols.Duplicates,
+                    title = stringResource(R.string.duplicates_empty_title),
+                    description = stringResource(R.string.duplicates_empty_description),
+                )
+            }
         }
         return
     }
@@ -300,6 +328,19 @@ internal fun LibraryDuplicatesContent(
         contentPadding = contentPadding,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        item(key = "duplicates_title", contentType = "page_title") {
+            TuneScrollablePageTitle(
+                title = stringResource(R.string.library_duplicates),
+                scrollOffsetPx = {
+                    if (listState.firstVisibleItemIndex == 0) {
+                        listState.firstVisibleItemScrollOffset.toFloat()
+                    } else {
+                        Float.MAX_VALUE
+                    }
+                },
+                onHeightPxChanged = { titleHeightPx = it },
+            )
+        }
         item(key = "duplicates_rescan_note", contentType = "duplicates_note") {
             Text(
                 text = stringResource(R.string.duplicates_rescan_note),

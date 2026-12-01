@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -34,6 +36,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,6 +48,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -57,10 +61,9 @@ import com.exodidio.tune.player.PlaybackQueueSnapshot
 import com.exodidio.tune.player.PlaybackRequest
 import com.exodidio.tune.sync.AndroidSyncRuntime
 import com.exodidio.tune.sync.LibraryTrack
-import com.exodidio.tune.ui.components.ActionList
-import com.exodidio.tune.ui.components.ActionListContainerStyle
-import com.exodidio.tune.ui.components.ActionListItem
 import com.exodidio.tune.ui.components.ArtworkHeroBackdrop
+import com.exodidio.tune.ui.components.ContextActionMenu
+import com.exodidio.tune.ui.components.ContextActionMenuEntry
 import com.exodidio.tune.ui.components.DetailHero
 import com.exodidio.tune.ui.components.DetailHeroArtworkShape
 import com.exodidio.tune.ui.components.HeroCard
@@ -68,13 +71,21 @@ import com.exodidio.tune.ui.components.LibraryTextFilter
 import com.exodidio.tune.ui.components.LibraryTextFilterSlot
 import com.exodidio.tune.ui.components.MaterialSymbol
 import com.exodidio.tune.ui.components.MaterialSymbols
+import com.exodidio.tune.ui.components.PageTopBarOverride
+import com.exodidio.tune.ui.components.ProvidePageTopBar
+import com.exodidio.tune.ui.components.ReportLazyListHeaderScroll
 import com.exodidio.tune.ui.components.TrackContextBottomSheetRequest
 import com.exodidio.tune.ui.components.TrackContextMenu
 import com.exodidio.tune.ui.components.TrackContextMenuActions
 import com.exodidio.tune.ui.components.TrackRow
 import com.exodidio.tune.ui.components.TuneBottomSheet
+import com.exodidio.tune.ui.components.TuneHeaderActionItem
+import com.exodidio.tune.ui.components.TuneHeaderPrimaryMenuSpec
 import com.exodidio.tune.ui.components.TuneRemoteImage
+import com.exodidio.tune.ui.components.TuneSegmentedTabBar
+import com.exodidio.tune.ui.components.TuneTopBarActionsSpec
 import com.exodidio.tune.ui.components.rememberPullDownFilterState
+import com.exodidio.tune.ui.navigation.zoomSharedContainer
 import com.exodidio.tune.ui.theme.LocalTuneColors
 import java.time.Instant
 import java.time.ZoneId
@@ -134,12 +145,18 @@ internal fun NeteaseArtistDetailsContent(
     var selectedTab by rememberSaveable(selectedArtistId) { mutableIntStateOf(0) }
     var filterQuery by rememberSaveable(selectedArtistId) { mutableStateOf("") }
     var contextTrackId by remember { mutableStateOf<String?>(null) }
-    var heroMenu by remember { mutableStateOf(false) }
     var showBioDialog by remember { mutableStateOf(false) }
 
     val followedToast = stringResource(R.string.netease_artist_followed)
     val unfollowedToast = stringResource(R.string.netease_artist_unfollowed)
     val failedTemplate = stringResource(R.string.netease_operation_failed, "{err}")
+    val moreLabel = stringResource(R.string.artist_row_more_options)
+    val followLabel = stringResource(R.string.netease_artist_follow)
+    val unfollowLabel = stringResource(R.string.netease_artist_unfollow)
+    val sortHotLabel = stringResource(R.string.netease_artist_sort_hot)
+    val sortTimeLabel = stringResource(R.string.netease_artist_sort_time)
+    val bioLabel = stringResource(R.string.netease_artist_bio)
+    val refreshLabel = stringResource(R.string.netease_refresh)
 
     LaunchedEffect(selectedArtistId) {
         val id = selectedArtistId ?: return@LaunchedEffect
@@ -170,6 +187,7 @@ internal fun NeteaseArtistDetailsContent(
     }
     val heroCoverPath = rememberNeteaseImagePath(detail.coverUrl, sizePx = 800)
     val listState = rememberLazyListState()
+    ReportLazyListHeaderScroll(listState = listState, hasTitle = false)
     val trimmedQuery = filterQuery.trim()
     val visibleSongs = remember(detail.songs, trimmedQuery) {
         filterNeteaseArtistTracks(detail.songs, trimmedQuery)
@@ -225,11 +243,126 @@ internal fun NeteaseArtistDetailsContent(
     val appleArtistStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 19.sp)
     val appleRowPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 0.dp, bottom = 4.dp)
 
+    val heroOverscroll = rememberOverscrollEffect()
+    val latestDetail = rememberUpdatedState(detail)
+    val latestLoggedIn = rememberUpdatedState(loggedIn)
+    val latestIsFollowed = rememberUpdatedState(isFollowed)
+    ProvidePageTopBar(
+        enabled = true,
+        signature = Triple(detail.artistId, detail.name, moreLabel),
+    ) {
+        PageTopBarOverride(
+            actionsSpec = TuneTopBarActionsSpec(
+                primaryAction = TuneHeaderActionItem(
+                    id = "netease-artist-more",
+                    symbol = MaterialSymbols.MoreVert,
+                    label = moreLabel,
+                    onClick = {},
+                ),
+                primaryMenu = TuneHeaderPrimaryMenuSpec(
+                    key = "netease-artist-menu:${latestDetail.value.artistId}",
+                    width = 220.dp,
+                    offset = DpOffset(x = (-8).dp, y = 8.dp),
+                    shape = RoundedCornerShape(28.dp),
+                ) { dismiss ->
+                    val currentDetail = latestDetail.value
+                    val currentFollowed = latestIsFollowed.value
+                    val currentLoggedIn = latestLoggedIn.value
+                    ContextActionMenu(
+                        entries = buildList {
+                            if (currentLoggedIn) {
+                                add(
+                                    ContextActionMenuEntry.Action(
+                                        label = if (currentFollowed) unfollowLabel else followLabel,
+                                        symbol = if (currentFollowed) MaterialSymbols.HeartMinus else MaterialSymbols.HeartPlus,
+                                    ) {
+                                        val nextFollowed = !currentFollowed
+                                        dismiss()
+                                        scope.launch {
+                                            val artistCard = MineArtist(
+                                                id = currentDetail.artistId,
+                                                name = currentDetail.name,
+                                                coverUrl = currentDetail.coverUrl,
+                                            )
+                                            NeteaseRepository.setArtistFollowed(
+                                                context = context,
+                                                artist = artistCard,
+                                                artistId = currentDetail.artistId,
+                                                follow = nextFollowed,
+                                            ).onSuccess {
+                                                Toast.makeText(
+                                                    context,
+                                                    if (nextFollowed) followedToast else unfollowedToast,
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }.onFailure { err ->
+                                                Toast.makeText(
+                                                    context,
+                                                    failedTemplate.replace("{err}", err.message.orEmpty()),
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                            add(
+                                ContextActionMenuEntry.Action(
+                                    label = sortHotLabel,
+                                    symbol = MaterialSymbols.BarChart,
+                                    selected = currentDetail.order == "hot",
+                                ) {
+                                    dismiss()
+                                    selectedTab = 0
+                                    NeteaseRepository.switchArtistSongsOrder("hot")
+                                },
+                            )
+                            add(
+                                ContextActionMenuEntry.Action(
+                                    label = sortTimeLabel,
+                                    symbol = MaterialSymbols.Schedule,
+                                    selected = currentDetail.order == "time",
+                                ) {
+                                    dismiss()
+                                    selectedTab = 0
+                                    NeteaseRepository.switchArtistSongsOrder("time")
+                                },
+                            )
+                            add(
+                                ContextActionMenuEntry.Action(
+                                    label = bioLabel,
+                                    symbol = MaterialSymbols.Info,
+                                ) {
+                                    dismiss()
+                                    showBioDialog = true
+                                },
+                            )
+                            add(
+                                ContextActionMenuEntry.Action(
+                                    label = refreshLabel,
+                                    symbol = MaterialSymbols.Refresh,
+                                ) {
+                                    dismiss()
+                                    NeteaseRepository.loadArtistDetail(
+                                        artistId = currentDetail.artistId,
+                                        initialName = currentDetail.name,
+                                        initialCoverUrl = currentDetail.coverUrl,
+                                        force = true,
+                                    )
+                                },
+                            )
+                        },
+                    )
+                },
+            ),
+        )
+    }
     Box(modifier = modifier.fillMaxSize().nestedScroll(pullDownFilterState.scrollConnection)) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             state = listState,
             contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding()),
+            overscrollEffect = heroOverscroll,
         ) {
             item(key = "artist-hero") {
                 ArtworkHeroBackdrop(
@@ -237,67 +370,63 @@ internal fun NeteaseArtistDetailsContent(
                     Modifier.fillMaxWidth(),
                     onDominantColorChanged = onHeroColorChanged,
                     reduceTransparency = reduceTransparency,
+                    overscrollEffect = heroOverscroll,
                 ) {
-                    DetailHero(
-                        title = detail.name,
-                        subtitle = detail.alias.takeIf { it.isNotEmpty() }?.joinToString(" / "),
-                        metadata = stringResource(
-                            R.string.netease_artist_counts,
-                            maxOf(detail.musicCount, detail.songsTotal, detail.songs.size),
-                            maxOf(detail.albumCount, detail.albums.size),
-                        ),
-                        playLabel = stringResource(R.string.player_play),
-                        shuffleLabel = stringResource(R.string.player_shuffle),
-                        moreLabel = stringResource(R.string.artist_row_more_options),
-                        artworkPath = heroCoverPath,
-                        artworkShape = DetailHeroArtworkShape.Circle,
-                        artworkSize = 144.dp,
-                        fallbackSymbol = MaterialSymbols.Person,
-                        reduceTransparency = reduceTransparency,
-                        modifier = Modifier.fillMaxWidth().padding(
-                            start = 24.dp,
-                            top = contentPadding.calculateTopPadding(),
-                            end = 24.dp,
-                            bottom = 20.dp,
-                        ),
-                        onPlayClick = { playAll(0, shuffle = false) },
-                        onShuffleClick = { playAll(0, shuffle = true) },
-                        onMoreClick = { heroMenu = true },
-                    )
-                }
-            }
-
-            item(key = "netease-artist-text-filter", contentType = "netease-artist-text-filter") {
-                LibraryTextFilterSlot(state = pullDownFilterState) { showPlaceholder ->
-                    LibraryTextFilter(
-                        value = filterQuery,
-                        onValueChange = { filterQuery = it },
-                        placeholder = stringResource(R.string.filter_placeholder_search),
-                        showPlaceholderAndLeadingSymbol = showPlaceholder,
-                    )
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Spacer(modifier = Modifier.height(contentPadding.calculateTopPadding()))
+                        LibraryTextFilterSlot(state = pullDownFilterState) { showPlaceholder ->
+                            LibraryTextFilter(
+                                value = filterQuery,
+                                onValueChange = { filterQuery = it },
+                                placeholder = stringResource(R.string.filter_placeholder_search),
+                                showPlaceholderAndLeadingSymbol = showPlaceholder,
+                            )
+                        }
+                        DetailHero(
+                            title = detail.name,
+                            subtitle = detail.alias.takeIf { it.isNotEmpty() }?.joinToString(" / "),
+                            metadata = stringResource(
+                                R.string.netease_artist_counts,
+                                maxOf(detail.musicCount, detail.songsTotal, detail.songs.size),
+                                maxOf(detail.albumCount, detail.albums.size),
+                            ),
+                            playLabel = stringResource(R.string.player_play),
+                            shuffleLabel = stringResource(R.string.player_shuffle),
+                            moreLabel = moreLabel,
+                            artworkPath = heroCoverPath,
+                            artworkShape = DetailHeroArtworkShape.Circle,
+                            artworkSize = 144.dp,
+                            fallbackSymbol = MaterialSymbols.Person,
+                            reduceTransparency = reduceTransparency,
+                            showMoreAction = false,
+                            modifier = Modifier.fillMaxWidth().padding(
+                                start = 24.dp,
+                                top = 0.dp,
+                                end = 24.dp,
+                                bottom = 20.dp,
+                            ),
+                            onPlayClick = { playAll(0, shuffle = false) },
+                            onShuffleClick = { playAll(0, shuffle = true) },
+                            zoomKey = "artist-cover:${detail.artistId}",
+                            identity = detail.artistId,
+                        )
+                    }
                 }
             }
 
             item(key = "artist-tabs") {
-                Row(
+                TuneSegmentedTabBar(
+                    tabs = listOf(
+                        stringResource(R.string.netease_artist_tab_songs),
+                        stringResource(R.string.netease_artist_tab_albums),
+                    ),
+                    selectedIndex = selectedTab,
+                    onSelect = { selectedTab = it },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    ArtistTabChip(
-                        label = stringResource(R.string.netease_artist_tab_songs),
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        modifier = Modifier.weight(1f),
-                    )
-                    ArtistTabChip(
-                        label = stringResource(R.string.netease_artist_tab_albums),
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+                        .padding(horizontal = 24.dp, vertical = 10.dp),
+                    tabTestTagPrefix = "netease-artist-tab",
+                )
             }
 
             if (detail.loading && detail.songs.isEmpty() && detail.albums.isEmpty()) {
@@ -464,129 +593,6 @@ internal fun NeteaseArtistDetailsContent(
         }
     }
 
-    if (heroMenu) {
-        TuneBottomSheet(
-            title = { Text(detail.name, color = colors.textMain) },
-            onDismiss = { heroMenu = false },
-        ) {
-            ActionList(
-                items = buildList {
-                    if (loggedIn) {
-                        add(
-                            ActionListItem(
-                                labelRes = if (isFollowed) {
-                                    R.string.netease_artist_unfollow
-                                } else {
-                                    R.string.netease_artist_follow
-                                },
-                                leadingSymbol = if (isFollowed) MaterialSymbols.HeartMinus else MaterialSymbols.HeartPlus,
-                                onClick = {
-                                    val nextFollowed = !isFollowed
-                                    heroMenu = false
-                                    scope.launch {
-                                        val artistCard = MineArtist(
-                                            id = detail.artistId,
-                                            name = detail.name,
-                                            coverUrl = detail.coverUrl,
-                                        )
-                                        NeteaseRepository.setArtistFollowed(
-                                            context = context,
-                                            artist = artistCard,
-                                            artistId = detail.artistId,
-                                            follow = nextFollowed,
-                                        ).onSuccess {
-                                            Toast.makeText(
-                                                context,
-                                                if (nextFollowed) followedToast else unfollowedToast,
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }.onFailure { err ->
-                                            Toast.makeText(
-                                                context,
-                                                failedTemplate.replace("{err}", err.message.orEmpty()),
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                        }
-                                    }
-                                },
-                            ),
-                        )
-                    }
-                    add(
-                        ActionListItem(
-                            labelRes = R.string.netease_artist_sort_hot,
-                            leadingSymbol = MaterialSymbols.BarChart,
-                            trailingContent = if (detail.order == "hot") {
-                                {
-                                    MaterialSymbol(
-                                        symbol = MaterialSymbols.Check,
-                                        size = 18.dp,
-                                        tint = colors.primary,
-                                    )
-                                }
-                            } else {
-                                null
-                            },
-                            onClick = {
-                                heroMenu = false
-                                selectedTab = 0
-                                NeteaseRepository.switchArtistSongsOrder("hot")
-                            },
-                        ),
-                    )
-                    add(
-                        ActionListItem(
-                            labelRes = R.string.netease_artist_sort_time,
-                            leadingSymbol = MaterialSymbols.Schedule,
-                            trailingContent = if (detail.order == "time") {
-                                {
-                                    MaterialSymbol(
-                                        symbol = MaterialSymbols.Check,
-                                        size = 18.dp,
-                                        tint = colors.primary,
-                                    )
-                                }
-                            } else {
-                                null
-                            },
-                            onClick = {
-                                heroMenu = false
-                                selectedTab = 0
-                                NeteaseRepository.switchArtistSongsOrder("time")
-                            },
-                        ),
-                    )
-                    add(
-                        ActionListItem(
-                            labelRes = R.string.netease_artist_bio,
-                            leadingSymbol = MaterialSymbols.Info,
-                            onClick = {
-                                heroMenu = false
-                                showBioDialog = true
-                            },
-                        ),
-                    )
-                    add(
-                        ActionListItem(
-                            labelRes = R.string.netease_refresh,
-                            leadingSymbol = MaterialSymbols.Refresh,
-                            onClick = {
-                                heroMenu = false
-                                NeteaseRepository.loadArtistDetail(
-                                    artistId = detail.artistId,
-                                    initialName = detail.name,
-                                    initialCoverUrl = detail.coverUrl,
-                                    force = true,
-                                )
-                            },
-                        ),
-                    )
-                },
-                containerStyle = ActionListContainerStyle.Plain,
-            )
-        }
-    }
-
     if (showBioDialog) {
         TuneBottomSheet(
             title = { Text(detail.name, color = colors.textMain) },
@@ -603,33 +609,6 @@ internal fun NeteaseArtistDetailsContent(
                     .padding(horizontal = 20.dp, vertical = 12.dp),
             )
         }
-    }
-}
-
-@Composable
-private fun ArtistTabChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalTuneColors.current
-    val shape = RoundedCornerShape(10.dp)
-    Box(
-        modifier = modifier
-            .clip(shape)
-            .background(if (selected) colors.primary.copy(alpha = 0.16f) else colors.glassElevated)
-            .border(0.5.dp, if (selected) colors.primary.copy(alpha = 0.45f) else colors.borderGlass, shape)
-            .clickable(onClick = onClick)
-            .padding(vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge,
-            color = if (selected) colors.primary else colors.textMain,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-        )
     }
 }
 
@@ -669,6 +648,7 @@ private fun ArtistAlbumRow(
             sizePx = 200,
             modifier = Modifier
                 .size(52.dp)
+                .zoomSharedContainer("playlist-cover:album:${album.id}", clipShape = RoundedCornerShape(6.dp))
                 .clip(RoundedCornerShape(6.dp))
                 .background(colors.glassElevated)
                 .border(0.5.dp, colors.borderGlass, RoundedCornerShape(6.dp)),
