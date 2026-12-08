@@ -34,6 +34,11 @@ internal object NeteaseWireConfig {
     const val CHANNEL = "xiaomi"
     const val USER_AGENT = "NeteaseMusic/$APP_VERSION.$BUILD_VERSION($VERSION_CODE);Dalvik/2.1.0"
 
+    private val initLock = Any()
+
+    @Volatile
+    private var initialized = false
+
     @Volatile
     var mode: NeteaseWireMode = NeteaseWireMode.EapiAndroid
         private set
@@ -47,21 +52,35 @@ internal object NeteaseWireConfig {
         private set
 
     fun initialize(context: Context) {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        mode = NeteaseWireMode.fromStorage(prefs.getString(KEY_MODE, null))
-        deviceId = prefs.getString(KEY_DEVICE_ID, null)?.takeIf(String::isNotBlank)
-            ?: generateDeviceId().also { value ->
-                prefs.edit().putString(KEY_DEVICE_ID, value).apply()
-            }
-        osver = Build.VERSION.RELEASE?.takeIf(String::isNotBlank) ?: "14"
-        Log.d("NeteaseWire", "mode=${mode.storageValue}")
+        if (initialized) return
+        val app = context.applicationContext
+        synchronized(initLock) {
+            if (initialized) return
+            val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            mode = NeteaseWireMode.fromStorage(prefs.getString(KEY_MODE, null))
+            deviceId = prefs.getString(KEY_DEVICE_ID, null)?.takeIf(String::isNotBlank)
+                ?: generateDeviceId().also { value ->
+                    prefs.edit().putString(KEY_DEVICE_ID, value).apply()
+                }
+            osver = Build.VERSION.RELEASE?.takeIf(String::isNotBlank) ?: "14"
+            initialized = true
+            Log.d("NeteaseWire", "mode=${mode.storageValue}")
+        }
+    }
+
+    fun ensureInitialized(context: Context? = NeteaseRepository.appContext) {
+        if (initialized || context == null) return
+        initialize(context)
     }
 
     fun setMode(context: Context, value: NeteaseWireMode) {
-        mode = value
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_MODE, value.storageValue)
-            .apply()
+        val app = context.applicationContext
+        synchronized(initLock) {
+            mode = value
+            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_MODE, value.storageValue)
+                .apply()
+        }
     }
 
     /** `Base64("null\t<随机MAC>\t<16位hex>\t<16位hex>")`，与官方 deviceId 形状一致。 */

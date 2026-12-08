@@ -140,4 +140,38 @@ class PlayerLyricsParserTest {
         assertEquals("Hey (woo) ", parsed.lines[0].words[0].text)
         assertEquals("嘿 现 在", parsed.lines[0].secondary)
     }
+
+    @Test
+    fun attachesEnvelopeBackgroundAndAgentSideByExactMilliseconds() {
+        val json = """
+            {"tuneLyrics":1,
+             "yrc":"[8133,2000](8133,1000,0)主(9133,1000,0)句\n",
+             "bg":[{"line":8133,"start":8500,"end":9000,"text":"和声"}],
+             "agents":[{"line":8133}]}
+        """.trimIndent()
+        val line = parsePlayerLyricsDocument(json).lines.single()
+        assertEquals(1, line.accompaniments.size)
+        assertEquals("和声", line.accompaniments.single().text)
+        assertTrue(line.alignEnd)
+    }
+
+    @Test
+    fun sortsUnsortedYrcLinesAndKeepsZeroDurationLines() {
+        val json = """
+            {"tuneLyrics":1,
+             "yrc":"[2000,500](2000,500,0)晚\n[1000,0](1000,200,0)早\n"}
+        """.trimIndent()
+        val lines = parsePlayerLyricsDocument(json).lines
+        assertEquals(listOf("早", "晚"), lines.map { it.primary })
+        assertEquals(1000L, lines[0].startMs())
+        // dur=0 用逐字尾兜底，不再整行消失。
+        assertEquals(1200L, lines[0].endMs())
+    }
+
+    @Test
+    fun parsesLrcTimestampsWithExactMillis() {
+        val lines = parsePlayerLyrics("[00:12.3]A\n[00:12.30]B")
+        assertEquals(12_300L, lines[0].startMs())
+        assertEquals(12_300L, lines[1].startMs())
+    }
 }

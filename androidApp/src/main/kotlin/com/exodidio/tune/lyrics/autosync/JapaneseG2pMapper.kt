@@ -23,6 +23,8 @@ internal object JapaneseG2pMapper {
         val kana: String,
         val phonemes: List<String>,
         val uncertain: Boolean,
+        /** OpenJTalk token 序号；null 表示该字符没有可靠词边界（fallback DP 路径）。 */
+        val tokenId: Int? = null,
     )
 
     data class Result(
@@ -94,15 +96,20 @@ internal object JapaneseG2pMapper {
         if (normalized.length != chars.size) return null
 
         val charSpans = arrayOfNulls<IntRange>(normalized.length)
+        val charTokenIds = IntArray(normalized.length) { -1 }
         var position = 0
         var kanaPosition = 0
-        for ((surface, kana) in tokens) {
+        for ((tokenIndex, token) in tokens.withIndex()) {
+            val (surface, kana) = token
             val local = alignKanaToChars(surface.toList(), kana) ?: return null
             local.forEachIndexed { index, span ->
                 if (span != null) {
                     val start = kanaPosition + span.first
                     charSpans[position + index] = start until (kanaPosition + span.last + 1)
                 }
+            }
+            for (offset in surface.indices) {
+                if (position + offset < charTokenIds.size) charTokenIds[position + offset] = tokenIndex
             }
             position += surface.length
             kanaPosition += kana.length
@@ -126,6 +133,7 @@ internal object JapaneseG2pMapper {
                 kana = kanaAll.substring(start, end),
                 phonemes = phonemes,
                 uncertain = phonemes.isEmpty(),
+                tokenId = charTokenIds[index].takeIf { it >= 0 },
             )
         }
         return Result(readings, full)

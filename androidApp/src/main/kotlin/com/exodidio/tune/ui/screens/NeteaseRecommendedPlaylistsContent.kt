@@ -77,7 +77,6 @@ internal fun NeteaseRecommendedPlaylistsContent(
 
     LaunchedEffect(loggedIn) {
         NeteaseRepository.loadRecommendedPlaylistsPage()
-        if (loggedIn) NeteaseRepository.loadMine()
     }
 
     LazyColumn(

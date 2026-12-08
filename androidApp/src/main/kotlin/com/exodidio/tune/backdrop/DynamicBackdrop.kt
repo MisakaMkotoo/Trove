@@ -98,6 +98,7 @@ internal fun DynamicBackdrop(
                 renderer = fluid
                 glView = this
                 setPaused(!(active && lifecycleResumed))
+                if (!(active && lifecycleResumed)) requestRenderOnce()
             }
         },
         update = { view ->
@@ -132,9 +133,8 @@ internal fun DynamicBackdrop(
         if (view != null) {
             val shouldRun = active && lifecycleResumed
             view.setPaused(!shouldRun)
-            if (shouldRun) {
-                view.requestRender()
-            }
+            // 暂停/恢复前台也要有一帧静态画面（暂停时只画这一次）。
+            if (shouldRun) view.requestRender() else view.requestRenderOnce()
         }
     }
     DisposableEffect(lifecycleOwner, glView) {
@@ -161,6 +161,11 @@ internal fun DynamicBackdrop(
     }
     LaunchedEffect(active, glView) {
         syncActive()
+    }
+    // 暂停状态下改设置/切换封面也要出静态画面，否则只有底层纯色。
+    LaunchedEffect(glView, settings, scrim, artworkIdentity, active, lifecycleResumed) {
+        val view = glView ?: return@LaunchedEffect
+        if (!(active && lifecycleResumed)) view.requestRenderOnce()
     }
 
     // 帧调度：平常按设置帧率，换歌淡入时跟屏幕刷新率
@@ -209,6 +214,8 @@ private class GLTextureView(context: Context) :
     private var sizeChanged = false
     private var paused = true
     private var renderRequested = false
+    /** 暂停态也允许绘制一帧：进入播放页/改设置/恢复前台时出静态画面，而不是只剩纯色。 */
+    private var renderOnceWhilePaused = false
     private var shouldExit = false
     private var firstFrameNotified = false
     private val eventQueue = ArrayDeque<Runnable>()
@@ -243,16 +250,32 @@ private class GLTextureView(context: Context) :
         }
     }
 
+    /** 暂停时也渲染一帧（用于首帧、设置变更、恢复前台），之后继续静止。 */
+    fun requestRenderOnce() {
+        fluidRenderer.requestClockReset()
+        lock.withLock {
+            if (!shouldExit) {
+                renderOnceWhilePaused = true
+                renderRequested = true
+                condition.signalAll()
+            }
+        }
+    }
+
     fun setPaused(pause: Boolean) {
+        var resumed = false
         lock.withLock {
             if (paused != pause) {
                 paused = pause
                 if (!pause) {
                     renderRequested = true
+                    resumed = true
                 }
                 condition.signalAll()
             }
         }
+        // 续播首帧从暂停冻结的模拟状态继续，而不是把暂停时长当一帧增量。
+        if (resumed) fluidRenderer.requestClockReset()
     }
 
     fun release() {
@@ -357,6 +380,7 @@ private class GLTextureView(context: Context) :
                 var needRecreateSurface = false
                 var needSizeChanged = false
                 var needDraw = false
+                var allowPausedDraw = false
                 var eventsToRun: List<Runnable> = emptyList()
                 var texturesToRelease: List<SurfaceTexture> = emptyList()
 
@@ -378,7 +402,9 @@ private class GLTextureView(context: Context) :
                             break
                         }
 
-                        val ready = !paused && currentSurfaceTexture != null && surfaceWidth > 0 && surfaceHeight > 0
+                        val pausedOnce = renderOnceWhilePaused
+                        val ready = currentSurfaceTexture != null && surfaceWidth > 0 && surfaceHeight > 0 &&
+                            (!paused || pausedOnce)
                         val hasWork = ready && (
                             eglSurface == null ||
                                 surfaceReplaced ||
@@ -396,6 +422,10 @@ private class GLTextureView(context: Context) :
                             surfaceReplaced = false
                             sizeChanged = false
                             renderRequested = false
+                            if (pausedOnce) {
+                                renderOnceWhilePaused = false
+                                allowPausedDraw = true
+                            }
                             if (eventQueue.isNotEmpty()) {
                                 eventsToRun = eventQueue.toList()
                                 eventQueue.clear()
@@ -420,7 +450,7 @@ private class GLTextureView(context: Context) :
                 }
 
                 val activeSurface = targetSurface ?: continue
-                if (paused) continue
+                if (paused && !allowPausedDraw) continue
 
                 val e = egl ?: (EGLContext.getEGL() as EGL10).also { egl = it }
 

@@ -160,9 +160,8 @@ internal fun NeteaseCloudDiskContent(
     val batchAddedToast = stringResource(R.string.batch_added_to_queue, selectedTrackIds.size)
 
     LaunchedEffect(loggedIn, loginGeneration) {
-        if (loggedIn && ((!state.loaded && !state.loading) || loginGeneration > 0)) {
-            NeteaseRepository.loadCloudDisk(force = loginGeneration > 0)
-        }
+        // 每次进入都刷新（内部有 job 去重）；有缓存时先渲染缓存内容。
+        if (loggedIn) NeteaseRepository.loadCloudDisk(force = loginGeneration > 0)
     }
 
     val nearEnd by remember(listState, state.items.size) {

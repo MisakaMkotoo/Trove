@@ -101,6 +101,7 @@ internal fun SettingsDestinationPages(
     onTrackFavoriteToggle: (String, Boolean) -> Unit,
     onTrackContextBottomSheet: (TrackContextBottomSheetRequest) -> Unit,
     onTracksRemovedFromLibrary: (List<String>) -> Unit,
+    onTracksDeletedFromDevice: (List<String>) -> Unit = onTracksRemovedFromLibrary,
     onEnterTerminalMode: () -> Unit = {},
 ) {
     val settings = destinations.settings
@@ -150,6 +151,7 @@ internal fun SettingsDestinationPages(
                     onTrackArtistClick = { artist -> onIntent(AppIntent.OpenArtistDetails(artist.id)) },
                     onTrackContextBottomSheet = onTrackContextBottomSheet,
                     onTracksRemovedFromLibrary = onTracksRemovedFromLibrary,
+                    onTracksDeletedFromDevice = onTracksDeletedFromDevice,
                 )
                 AppStackPage.SettingsInsight -> InsightContent(
                     state = insightUiState,
@@ -320,7 +322,7 @@ internal fun SettingsDestinationPages(
             )
             AppStackPage.SettingsFunFeatures -> FunFeaturesSettingsContent(
                 settings = settings.funFeatures,
-                onSettingsChanged = settings.onFunFeaturesChanged,
+                onFeatureChanged = settings.onFunFeaturesChanged,
                 modifier = Modifier.fillMaxWidth(),
             )
             AppStackPage.SettingsDownload -> DownloadSettingsContent(

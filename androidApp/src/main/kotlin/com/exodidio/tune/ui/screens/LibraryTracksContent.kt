@@ -77,6 +77,7 @@ internal fun LibraryTracksContent(
     onFilterQueryChange: (String) -> Unit = {},
     onTrackContextBottomSheet: (TrackContextBottomSheetRequest) -> Unit = {},
     onTracksRemovedFromLibrary: (List<String>) -> Unit = {},
+    onTracksDeletedFromDevice: (List<String>) -> Unit = onTracksRemovedFromLibrary,
 ) {
     val colors = LocalTuneColors.current
     val context = LocalContext.current
@@ -89,7 +90,7 @@ internal fun LibraryTracksContent(
         selectedTrackIds = emptySet()
     }
     val deleteFromDevice = rememberDeleteFilesFromDeviceLauncher { confirmedIds ->
-        onTracksRemovedFromLibrary(confirmedIds)
+        onTracksDeletedFromDevice(confirmedIds)
         selectedTrackIds = selectedTrackIds - confirmedIds.toSet()
         if (selectedTrackIds.isEmpty()) multiSelectMode = false
     }

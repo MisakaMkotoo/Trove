@@ -86,40 +86,33 @@ jobs:
       - name: Unit tests
         run: ./gradlew :sharedLogic:testAndroidHostTest --no-daemon
       - name: Android unit tests
-        run: ./gradlew :androidApp:testDevDebugUnitTest --no-daemon
-      - name: Assemble signed beta release APKs
-        run: ./gradlew :androidApp:assembleBetaRelease -PenableReleaseAbiSplits=false --no-daemon
-      - name: Validate beta APKs
+        run: ./gradlew :androidApp:testProdDebugUnitTest --no-daemon
+      - name: Assemble signed prod release APKs
+        run: ./gradlew :androidApp:assembleProdRelease -PenableReleaseAbiSplits=false --no-daemon
+      - name: Validate release APKs
         shell: bash
         run: |
-          mapfile -t apks < <(find androidApp/build/outputs/apk/beta/release -maxdepth 1 -name "*.apk" -print)
+          mapfile -t apks < <(find androidApp/build/outputs/apk/prod/release -maxdepth 1 -name "*.apk" -print)
           if [ "${#apks[@]}" -lt 1 ]; then
             echo "Expected at least one APK, found ${#apks[@]}" >&2
-            find androidApp/build/outputs/apk/beta/release -maxdepth 1 -name "*.apk" -print >&2
+            find androidApp/build/outputs/apk/prod/release -maxdepth 1 -name "*.apk" -print >&2
             exit 1
           fi
           for apk in "${apks[@]}"; do echo "APK: $apk"; done
-          echo "BETA_APK_DIR=androidApp/build/outputs/apk/beta/release" >> "$GITHUB_ENV"
+          echo "PROD_APK_DIR=androidApp/build/outputs/apk/prod/release" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
         with:
-          name: trove-beta-apks
-          path: androidApp/build/outputs/apk/beta/release/*.apk
-      - name: Create GitHub release in tune-beta
+          name: trove-prod-apks
+          path: androidApp/build/outputs/apk/prod/release/*.apk
+      - name: Create GitHub release
         if: github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
           repository: Exodi-dio/tune-beta
           tag_name: ${{ github.event.inputs.tag }}
-          name: Trove Beta ${{ github.event.inputs.tag }}
+          name: Trove ${{ github.event.inputs.tag }}
           body: |
-            Beta build from `fix/icon-sync-removal` branch.
-
-            **Non-conflicting with official Trove:**
-            - Package: `com.exodidio.tune.beta` (official: `com.exodidio.tune`)
-            - Signed with a temporary key (not the official release key)
-            - Version code base: 8xxx (official: 7xxx)
-
-            Install side-by-side with the official Trove app.
-          files: androidApp/build/outputs/apk/beta/release/*.apk
+            Prod build (`com.mashiro.favmusic`) signed with a temporary key.
+          files: androidApp/build/outputs/apk/prod/release/*.apk
           draft: false
           prerelease: true

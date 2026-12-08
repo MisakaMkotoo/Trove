@@ -468,8 +468,8 @@ internal fun TerminalPlayerScreen(
     }
     val activeLyricLine = remember(parsedLyrics, displayedPositionMs) {
         parsedLyrics.lines.lastOrNull { line ->
-            val ts = line.timestampSeconds ?: return@lastOrNull false
-            !line.isCountdown && (ts * 1_000f).toLong() <= displayedPositionMs
+            val tsMs = line.startMs() ?: return@lastOrNull false
+            !line.isCountdown && tsMs <= displayedPositionMs
         }
     }
 
@@ -682,7 +682,7 @@ internal fun TerminalPlayerScreen(
                 } else {
                     appendLog("LYRICS [${parsedLyrics.lines.size} lines, tap to seek]:", TerminalLogTone.Cyan)
                     parsedLyrics.lines.filter { !it.isCountdown }.take(60).forEach { line ->
-                        val tsMs = line.timestampSeconds?.let { (it * 1_000f).toLong() }
+                        val tsMs = line.startMs()
                         val prefix = tsMs?.let { "[${formatTerminalDuration(it)}] " } ?: "        "
                         val isActive = line == activeLyricLine
                         appendLog(

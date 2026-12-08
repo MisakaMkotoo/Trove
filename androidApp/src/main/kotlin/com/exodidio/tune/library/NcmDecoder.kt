@@ -10,7 +10,6 @@ import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -32,7 +31,7 @@ internal object NcmDecoder {
     private const val Meta = 0x63.toByte()
     private const val ChunkSize = 0x8000
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = com.exodidio.tune.serialization.TuneJson.Lenient
 
     data class Metadata(
         val title: String = "",

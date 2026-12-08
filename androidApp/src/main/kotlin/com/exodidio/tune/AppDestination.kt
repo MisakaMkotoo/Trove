@@ -73,6 +73,7 @@ enum class AppStackPage {
     SettingsInsight,
     SettingsServiceStatus,
     NeteasePlaylistDetails,
+    NeteaseAlbumDetails,
     NeteaseArtistDetails,
     NeteaseRecommendedPlaylists,
     DiscoverSquare,
@@ -109,6 +110,7 @@ val AppStackPage.destination: AppDestination
         AppStackPage.LibraryDuplicates,
         AppStackPage.PlaylistDetails,
         AppStackPage.NeteasePlaylistDetails,
+        AppStackPage.NeteaseAlbumDetails,
         AppStackPage.NeteaseArtistDetails,
         AppStackPage.SimilarSongs,
         -> AppDestination.Library

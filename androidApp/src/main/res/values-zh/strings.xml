@@ -635,7 +635,7 @@
     <string name="duplicates_keep_best">保留最佳</string>
     <string name="duplicates_dismiss">忽略</string>
     <string name="duplicates_kept_badge">已保留</string>
-    <string name="duplicates_rescan_note">「保留最佳」和已忽略的分组只是在这里隐藏条目，文件仍保留在设备上；重新扫描会把隐藏的副本找回来。</string>
+    <string name="duplicates_rescan_note">「保留最佳」会持久隐藏其余副本而不删除设备文件（可在「设置 → 已隐藏歌曲」恢复）；忽略的分组会在下次进入时重新显示。</string>
     <string name="track_context_delete_from_device">从设备删除文件</string>
     <string name="track_context_delete_download">删除下载</string>
 

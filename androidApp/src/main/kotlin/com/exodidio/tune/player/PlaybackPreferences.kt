@@ -84,6 +84,16 @@ internal data class FunFeaturesSettings(
     val cardInspectPreview: Boolean = false,
 )
 
+/** 单字段写入：避免用组合期快照整对象回写，连续两次开关互相覆盖。 */
+internal enum class FunFeature {
+    CassetteMode,
+    RadioCrosstalk,
+    VinylRingWear,
+    GyroSheenAndKnobDetent,
+    LyricsGravity,
+    CardInspectPreview,
+}
+
 /** Persistent playback options, deliberately separate from the resumable queue session. */
 internal class PlaybackPreferences(private val context: Context) {
     val settings: Flow<CrossfadeSettings> = context.playbackPreferencesDataStore.data.map { preferences ->
@@ -195,14 +205,17 @@ internal class PlaybackPreferences(private val context: Context) {
         )
     }
 
-    suspend fun setFunFeatures(settings: FunFeaturesSettings) {
+    suspend fun setFunFeature(feature: FunFeature, enabled: Boolean) {
+        val key = when (feature) {
+            FunFeature.CassetteMode -> FunCassetteModeKey
+            FunFeature.RadioCrosstalk -> FunRadioCrosstalkKey
+            FunFeature.VinylRingWear -> FunVinylRingWearKey
+            FunFeature.GyroSheenAndKnobDetent -> FunGyroSheenKnobDetentKey
+            FunFeature.LyricsGravity -> FunLyricsGravityKey
+            FunFeature.CardInspectPreview -> FunCardInspectKey
+        }
         context.playbackPreferencesDataStore.edit { preferences ->
-            preferences[FunCassetteModeKey] = settings.cassetteMode
-            preferences[FunRadioCrosstalkKey] = settings.radioCrosstalk
-            preferences[FunVinylRingWearKey] = settings.vinylRingWear
-            preferences[FunGyroSheenKnobDetentKey] = settings.gyroSheenAndKnobDetent
-            preferences[FunLyricsGravityKey] = settings.lyricsGravity
-            preferences[FunCardInspectKey] = settings.cardInspectPreview
+            preferences[key] = enabled
         }
     }
 

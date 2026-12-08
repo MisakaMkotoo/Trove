@@ -52,6 +52,10 @@ data class AppUiState(
     val selectedComposerId: String? = null,
     val selectedPlaylistId: String? = null,
     val selectedSimilarSongId: String? = null,
+    /** 本地详情页按栈条目保存的选中 id：同类型页面多层嵌套时下层返回不会被覆盖或清空。 */
+    val detailPageIdsByEntry: Map<String, String> = emptyMap(),
+    /** 网易云歌单/专辑/歌手页按栈条目保存的选中 id：下层页面返回后不会被上层页面的选择覆盖。 */
+    val neteasePageIdsByEntry: Map<String, String> = emptyMap(),
     val settingsReturnDestination: AppDestination? = null,
     val accountReturnDestination: AppDestination? = null,
     val destinationStacks: Map<AppDestination, List<AppStackPage>> = rootDestinationStacks(),
@@ -78,6 +82,23 @@ class MainViewModel(
     private val selectedGenreId = MutableStateFlow<String?>(null)
     private val selectedComposerId = MutableStateFlow<String?>(null)
     private val selectedPlaylistId = MutableStateFlow<String?>(null)
+    /** key = "destination:page:index"，本地详情页各自从条目参数读取选中 id。 */
+    private val detailPageIdsByEntry = MutableStateFlow<Map<String, String>>(emptyMap())
+    /** key = "destination:page:index"，网易云歌单/专辑/歌手页各自从条目参数读取选中 id。 */
+    private val neteasePageIdsByEntry = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    private fun detailEntryKey(destination: AppDestination, page: AppStackPage, index: Int): String =
+        "${destination.name}:${page.name}:$index"
+
+    private fun neteaseEntryKey(destination: AppDestination, page: AppStackPage, index: Int): String =
+        detailEntryKey(destination, page, index)
+
+    private fun neteasePageIncomingId(page: AppStackPage): String? = when (page) {
+        AppStackPage.NeteasePlaylistDetails -> com.exodidio.tune.netease.NeteaseRepository.selectedPlaylistId.value
+        AppStackPage.NeteaseAlbumDetails -> com.exodidio.tune.netease.NeteaseRepository.selectedNeteaseAlbumId.value
+        AppStackPage.NeteaseArtistDetails -> com.exodidio.tune.netease.NeteaseRepository.selectedArtistId.value
+        else -> null
+    }
     private val selectedSimilarSongId = MutableStateFlow<String?>(null)
     private val settingsReturnDestination = MutableStateFlow<AppDestination?>(null)
     private val accountReturnDestination = MutableStateFlow<AppDestination?>(null)
@@ -233,6 +254,10 @@ class MainViewModel(
         state.copy(selectedPlaylistId = playlistId)
     }.combine(selectedSimilarSongId) { state, similarSongId ->
         state.copy(selectedSimilarSongId = similarSongId)
+    }.combine(detailPageIdsByEntry) { state, idsByEntry ->
+        state.copy(detailPageIdsByEntry = idsByEntry)
+    }.combine(neteasePageIdsByEntry) { state, idsByEntry ->
+        state.copy(neteasePageIdsByEntry = idsByEntry)
     }.combine(settingsReturnDestination) { state, returnDestination ->
         state.copy(settingsReturnDestination = returnDestination)
     }.combine(accountReturnDestination) { state, returnDestination ->
@@ -302,7 +327,11 @@ class MainViewModel(
             selectedDestination.value = targetDestination
         }
         // 记住上次页面（默认）：切标签保留原页面；关闭后或再次点击当前标签时回一级页。
-        if (isReselect || !remember) resetToRoot(targetDestination)
+        if (isReselect || !remember) {
+            resetToRoot(targetDestination)
+        } else {
+            syncSelectedDetailIds(targetDestination, destinationStacks.value.getValue(targetDestination))
+        }
     }
 
     private fun resetToRoot(destination: AppDestination) {
@@ -311,8 +340,14 @@ class MainViewModel(
         }
         val discardedPages = destinationStacks.value.getValue(destination).drop(1)
         if (discardedPages.isEmpty()) return
+        val destinationPrefix = "${destination.name}:"
+        detailPageIdsByEntry.update { ids -> ids.filterKeys { !it.startsWith(destinationPrefix) } }
+        neteasePageIdsByEntry.update { ids -> ids.filterKeys { !it.startsWith(destinationPrefix) } }
         destinationStacks.update { stacks ->
             stacks + (destination to listOf(AppStackPage.Root))
+        }
+        if (selectedDestination.value == destination) {
+            syncSelectedDetailIds(destination, listOf(AppStackPage.Root))
         }
         discardedPages.forEach { page -> invalidatePoppedPageState(destination, page) }
     }
@@ -336,16 +371,51 @@ class MainViewModel(
                 stacks + (destination to stack + page)
             }
         }
+        syncSelectedDetailIds(destination, destinationStacks.value.getValue(destination))
     }
 
     /** 在用户当前所在的 tab 栈里打开页面，返回时回到该 tab 的原页面。 */
-    private fun openPageHere(page: AppStackPage, returnToPlayer: Boolean = false) {
+    private fun openPageHere(
+        page: AppStackPage,
+        returnToPlayer: Boolean = false,
+        detailId: String? = null,
+    ) {
         val destination = selectedDestination.value
         val currentStack = destinationStacks.value.getValue(destination)
-        val alreadyOnPage = currentStack.lastOrNull() == page
+        val lastPage = currentStack.lastOrNull()
+        // 歌单/专辑/详情页是独立页面类型；同页但选中对象不同时必须压新条目，返回才能回到来源页。
+        val incomingNeteaseId = neteasePageIncomingId(page)
+        val currentEntryNeteaseId = if (lastPage == page) {
+            neteasePageIdsByEntry.value[neteaseEntryKey(destination, page, currentStack.size - 1)]
+        } else {
+            null
+        }
+        val currentEntryDetailId = if (lastPage == page) {
+            detailPageIdsByEntry.value[detailEntryKey(destination, page, currentStack.size - 1)]
+        } else {
+            null
+        }
+        val neteaseMatches = incomingNeteaseId == null ||
+            incomingNeteaseId.isBlank() ||
+            incomingNeteaseId == currentEntryNeteaseId
+        val detailMatches = detailId == null ||
+            detailId.isBlank() ||
+            detailId == currentEntryDetailId
+        val alreadyOnPage = lastPage == page && neteaseMatches && detailMatches
         if (returnToPlayer && returnToPlayerAnchor == null) {
             val targetDepth = if (alreadyOnPage) (currentStack.size - 1).coerceAtLeast(1) else currentStack.size
             returnToPlayerAnchor = destination to targetDepth
+        }
+        val entryIndex = if (alreadyOnPage) currentStack.size - 1 else currentStack.size
+        if (incomingNeteaseId != null && incomingNeteaseId.isNotBlank()) {
+            neteasePageIdsByEntry.update {
+                it + (neteaseEntryKey(destination, page, entryIndex) to incomingNeteaseId)
+            }
+        }
+        if (detailId != null && detailId.isNotBlank()) {
+            detailPageIdsByEntry.update {
+                it + (detailEntryKey(destination, page, entryIndex) to detailId)
+            }
         }
         if (alreadyOnPage) return
         destinationStacks.update { stacks ->
@@ -360,37 +430,37 @@ class MainViewModel(
 
     private fun openAlbumDetails(albumId: String, returnToPlayer: Boolean = false) {
         selectedAlbumId.value = albumId
-        openPageHere(AppStackPage.AlbumDetails, returnToPlayer = returnToPlayer)
+        openPageHere(AppStackPage.AlbumDetails, returnToPlayer = returnToPlayer, detailId = albumId)
     }
 
     private fun openPlaylistDetails(playlistId: String) {
         selectedPlaylistId.value = playlistId
-        openPageHere(AppStackPage.PlaylistDetails)
+        openPageHere(AppStackPage.PlaylistDetails, detailId = playlistId)
     }
 
     private fun openArtistDetails(artistId: String, returnToPlayer: Boolean = false) {
         selectedArtistId.value = artistId
-        openPageHere(AppStackPage.ArtistDetails, returnToPlayer = returnToPlayer)
+        openPageHere(AppStackPage.ArtistDetails, returnToPlayer = returnToPlayer, detailId = artistId)
     }
 
     private fun openFolderDetails(folderId: String) {
         selectedFolderId.value = folderId
-        openPageHere(AppStackPage.LibraryFolderDetails)
+        openPageHere(AppStackPage.LibraryFolderDetails, detailId = folderId)
     }
 
     private fun openGenreDetails(genreId: String) {
         selectedGenreId.value = genreId
-        openPageHere(AppStackPage.GenreDetails)
+        openPageHere(AppStackPage.GenreDetails, detailId = genreId)
     }
 
     private fun openComposerDetails(composerId: String) {
         selectedComposerId.value = composerId
-        openPageHere(AppStackPage.ComposerDetails)
+        openPageHere(AppStackPage.ComposerDetails, detailId = composerId)
     }
 
     private fun openSimilarSongs(trackId: String, returnToPlayer: Boolean = false) {
         selectedSimilarSongId.value = trackId
-        openPageHere(AppStackPage.SimilarSongs, returnToPlayer = returnToPlayer)
+        openPageHere(AppStackPage.SimilarSongs, returnToPlayer = returnToPlayer, detailId = trackId)
     }
 
     private fun openNeteaseArtist(artistId: Long, name: String, returnToPlayer: Boolean = false) {
@@ -402,7 +472,7 @@ class MainViewModel(
     private fun openNeteaseAlbum(albumId: Long, name: String, coverUrl: String, returnToPlayer: Boolean = false) {
         if (albumId <= 0) return
         com.exodidio.tune.netease.NeteaseRepository.stageAlbumPage(albumId, name, coverUrl)
-        openPageHere(AppStackPage.NeteasePlaylistDetails, returnToPlayer = returnToPlayer)
+        openPageHere(AppStackPage.NeteaseAlbumDetails, returnToPlayer = returnToPlayer)
     }
 
     /** 设置改为一级界面的右上角入口：记住进入前的 tab，返回时恢复。 */
@@ -439,6 +509,7 @@ class MainViewModel(
             if (returnDestination != null) {
                 settingsReturnDestination.value = null
                 selectedDestination.value = returnDestination
+                syncSelectedDetailIds(returnDestination, destinationStacks.value.getValue(returnDestination))
                 return
             }
         }
@@ -449,6 +520,7 @@ class MainViewModel(
             if (returnDestination != null) {
                 accountReturnDestination.value = null
                 selectedDestination.value = returnDestination
+                syncSelectedDetailIds(returnDestination, destinationStacks.value.getValue(returnDestination))
                 return
             }
         }
@@ -459,7 +531,18 @@ class MainViewModel(
             val stack = stacks.getValue(destination)
             if (stack.size > 1) stacks + (destination to stack.dropLast(1)) else stacks
         }
-        poppedPage?.let { page -> invalidatePoppedPageState(destination, page) }
+        poppedPage?.let { page ->
+            val poppedIndex = currentStack.size - 1
+            if (page == AppStackPage.NeteasePlaylistDetails ||
+                page == AppStackPage.NeteaseAlbumDetails ||
+                page == AppStackPage.NeteaseArtistDetails
+            ) {
+                // 条目出栈即丢弃它的选中 id；下层条目保留自己的参数。
+                neteasePageIdsByEntry.update { it - neteaseEntryKey(destination, page, poppedIndex) }
+            }
+            detailPageIdsByEntry.update { it - detailEntryKey(destination, page, poppedIndex) }
+            invalidatePoppedPageState(destination, page)
+        }
         val anchor = returnToPlayerAnchor
         if (anchor != null && anchor.first == destination && newStackSize <= anchor.second) {
             returnToPlayerAnchor = null
@@ -472,27 +555,30 @@ class MainViewModel(
         pageStateGenerations.update { generations ->
             generations + (key to (generations[key] ?: 0) + 1)
         }
-        clearPoppedPageState(page)
+        if (selectedDestination.value == destination) {
+            syncSelectedDetailIds(destination, destinationStacks.value.getValue(destination))
+        }
         _effects.trySend(AppEffect.ResetPoppedPage(page))
     }
 
     /**
-     * Detail destinations are parameterized by a selected ID that lives in the
-     * activity-scoped app shell. A stack pop must also discard that parameter;
-     * otherwise reopening the same destination can render its previous page
-     * instance before a new selection is provided.
+     * Detail destinations are parameterized by a selected ID keyed per stack entry.
+     * After popping or switching stacks, derive the active top-level ID for each detail
+     * type from the topmost matching entry remaining in the active stack.
      */
-    private fun clearPoppedPageState(page: AppStackPage) {
-        when (page) {
-            AppStackPage.AlbumDetails -> selectedAlbumId.value = null
-            AppStackPage.PlaylistDetails -> selectedPlaylistId.value = null
-            AppStackPage.ArtistDetails -> selectedArtistId.value = null
-            AppStackPage.LibraryFolderDetails -> selectedFolderId.value = null
-            AppStackPage.GenreDetails -> selectedGenreId.value = null
-            AppStackPage.ComposerDetails -> selectedComposerId.value = null
-            AppStackPage.SimilarSongs -> selectedSimilarSongId.value = null
-            else -> Unit
+    private fun syncSelectedDetailIds(destination: AppDestination, stack: List<AppStackPage>) {
+        val entries = detailPageIdsByEntry.value
+        fun activeIdFor(page: AppStackPage): String? {
+            val idx = stack.lastIndexOf(page)
+            return if (idx >= 0) entries[detailEntryKey(destination, page, idx)] else null
         }
+        selectedAlbumId.value = activeIdFor(AppStackPage.AlbumDetails)
+        selectedPlaylistId.value = activeIdFor(AppStackPage.PlaylistDetails)
+        selectedArtistId.value = activeIdFor(AppStackPage.ArtistDetails)
+        selectedFolderId.value = activeIdFor(AppStackPage.LibraryFolderDetails)
+        selectedGenreId.value = activeIdFor(AppStackPage.GenreDetails)
+        selectedComposerId.value = activeIdFor(AppStackPage.ComposerDetails)
+        selectedSimilarSongId.value = activeIdFor(AppStackPage.SimilarSongs)
     }
 
     private fun setThemeMode(themeMode: ThemeMode) {

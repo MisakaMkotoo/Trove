@@ -10,76 +10,179 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import com.exodidio.tune.sync.AndroidLibrarySyncStore
+import com.exodidio.tune.sync.LibraryTrack
+import com.exodidio.tune.sync.metadataObject
 import java.io.File
 import java.security.MessageDigest
+import java.time.Instant
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonPrimitive
+
+internal data class LocalScanDiff(
+    val unchangedTracks: List<LibraryTrack>,
+    val rowsToScan: List<MediaRow>,
+    val orderedTrackIds: List<String>,
+    val removedIds: Set<String>,
+    val hasChanges: Boolean,
+)
+
+internal fun computeLocalScanDiff(
+    rows: List<MediaRow>,
+    existingTracks: List<LibraryTrack>,
+): LocalScanDiff {
+    val existingById = existingTracks.associateBy(LibraryTrack::id)
+    val unchangedTracks = mutableListOf<LibraryTrack>()
+    val rowsToScan = mutableListOf<MediaRow>()
+    val orderedTrackIds = mutableListOf<String>()
+    rows.forEach { row ->
+        if (row.mediaId <= 0L || row.uri.isBlank()) return@forEach
+        val id = trackIdFor(row.mediaId)
+        orderedTrackIds.add(id)
+        val existing = existingById[id]
+        val expectedCreatedAt = Instant.ofEpochSecond(row.dateAddedSec ?: 0L).toString()
+        val expectedSize = row.sizeBytes ?: 0L
+        val existingSize = existing?.metadataObject()?.get("file_size")?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+        val matches = existing != null &&
+            existing.audioPath == row.uri &&
+            existingSize == expectedSize &&
+            existing.createdAt == expectedCreatedAt
+        if (matches) {
+            unchangedTracks.add(existing)
+        } else {
+            rowsToScan.add(row)
+        }
+    }
+    val orderedIdSet = orderedTrackIds.toSet()
+    val removedIds = existingById.keys - orderedIdSet
+    val orderChanged = orderedTrackIds != existingTracks.map(LibraryTrack::id)
+    val hasChanges = rowsToScan.isNotEmpty() || removedIds.isNotEmpty() || orderChanged
+    return LocalScanDiff(
+        unchangedTracks = unchangedTracks,
+        rowsToScan = rowsToScan,
+        orderedTrackIds = orderedTrackIds,
+        removedIds = removedIds,
+        hasChanges = hasChanges,
+    )
+}
 
 internal class LocalLibraryScanner(
     private val context: Context,
     private val store: AndroidLibrarySyncStore,
 ) {
     val state = MutableStateFlow(LocalScanUiState())
+    private val scanMutex = Mutex()
 
     fun refreshPermission(granted: Boolean, showRationale: Boolean) {
         state.value = reduceScanPermission(state.value, granted, showRationale)
     }
 
-    suspend fun scan(whitelist: Set<String> = emptySet()): LocalImportSummary = withContext(Dispatchers.IO) {
-        state.value = state.value.copy(scanning = true, error = null)
-        try {
-            val rows = filterAllowedMediaRows(queryMediaStore(), whitelist)
-            val tracks = mutableListOf<LocalTrack>()
-            var skipped = 0
-            val artwork = mutableMapOf<String, LocalArtwork>()
-            var mmr: MediaMetadataRetriever? = null
-            fun retriever(): MediaMetadataRetriever =
-                mmr ?: MediaMetadataRetriever().also { mmr = it }
-            fun resetRetriever() {
-                runCatching { mmr?.release() }
-                mmr = null
-            }
-            try {
-                rows.forEach { row ->
-                    val base = row.toLocalTrack()
-                    if (base == null) {
-                        skipped++
-                        return@forEach
-                    }
-                    val tagged = try {
-                        applyRetrieverTags(retriever(), base)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        resetRetriever()
-                        base
-                    }
-                    try {
-                        extractArtwork(retriever(), tagged)?.let { artwork[trackIdFor(tagged.mediaId)] = it }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        resetRetriever()
-                    }
-                    tracks.add(tagged)
+    suspend fun scanIfChanged(whitelist: Set<String> = emptySet()): LocalImportSummary =
+        withContext(Dispatchers.IO) {
+            scanMutex.withLock {
+                val rows = filterAllowedMediaRows(queryMediaStore(), whitelist)
+                val existingTracks = store.localTracksSnapshot()
+                val diff = computeLocalScanDiff(rows, existingTracks)
+                if (!diff.hasChanges) {
+                    val summary = LocalImportSummary(inserted = existingTracks.size, skipped = 0)
+                    state.value = state.value.copy(scanning = false, lastResult = summary, error = null)
+                    return@withLock summary
                 }
-            } finally {
-                runCatching { mmr?.release() }
+                if (diff.rowsToScan.isNotEmpty()) {
+                    state.value = state.value.copy(scanning = true, error = null)
+                }
+                try {
+                    val (tracks, skipped, artwork) = extractRows(diff.rowsToScan)
+                    val playlists = store.playlistEntities(LOCAL_PLAN_ID)
+                    val import = buildLocalImport(tracks, artwork, playlists)
+                    store.commitIncrementalLocalLibrary(
+                        keptTracks = diff.unchangedTracks,
+                        newImport = import,
+                        orderedTrackIds = diff.orderedTrackIds,
+                    )
+                    val summary = LocalImportSummary(
+                        inserted = diff.unchangedTracks.size + import.tracks.size,
+                        skipped = skipped + import.skipped,
+                    )
+                    state.value = state.value.copy(scanning = false, lastResult = summary)
+                    summary
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    state.value = state.value.copy(scanning = false, error = e.message)
+                    throw e
+                }
             }
-            val playlists = store.playlistEntities(LOCAL_PLAN_ID)
-            val import = buildLocalImport(tracks, artwork, playlists)
-            store.commitLocalLibrary(import)
-            val summary = LocalImportSummary(inserted = import.tracks.size, skipped = skipped + import.skipped)
-            state.value = state.value.copy(scanning = false, lastResult = summary)
-            summary
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            state.value = state.value.copy(scanning = false, error = e.message)
-            throw e
         }
+
+    suspend fun scan(whitelist: Set<String> = emptySet()): LocalImportSummary = withContext(Dispatchers.IO) {
+        scanMutex.withLock {
+            state.value = state.value.copy(scanning = true, error = null)
+            try {
+                val rows = filterAllowedMediaRows(queryMediaStore(), whitelist)
+                val (tracks, skipped, artwork) = extractRows(rows)
+                val playlists = store.playlistEntities(LOCAL_PLAN_ID)
+                val import = buildLocalImport(tracks, artwork, playlists)
+                store.commitLocalLibrary(import)
+                val summary = LocalImportSummary(inserted = import.tracks.size, skipped = skipped + import.skipped)
+                state.value = state.value.copy(scanning = false, lastResult = summary)
+                summary
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                state.value = state.value.copy(scanning = false, error = e.message)
+                throw e
+            }
+        }
+    }
+
+    private fun extractRows(
+        rows: List<MediaRow>,
+    ): Triple<List<LocalTrack>, Int, Map<String, LocalArtwork>> {
+        val tracks = mutableListOf<LocalTrack>()
+        var skipped = 0
+        val artwork = mutableMapOf<String, LocalArtwork>()
+        val artworkByRawHash = HashMap<String, LocalArtwork>()
+        var mmr: MediaMetadataRetriever? = null
+        fun retriever(): MediaMetadataRetriever =
+            mmr ?: MediaMetadataRetriever().also { mmr = it }
+        fun resetRetriever() {
+            runCatching { mmr?.release() }
+            mmr = null
+        }
+        try {
+            rows.forEach { row ->
+                val base = row.toLocalTrack()
+                if (base == null) {
+                    skipped++
+                    return@forEach
+                }
+                val tagged = try {
+                    applyRetrieverTags(retriever(), base)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    resetRetriever()
+                    base
+                }
+                try {
+                    extractArtwork(retriever(), artworkByRawHash)?.let { artwork[trackIdFor(tagged.mediaId)] = it }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    resetRetriever()
+                }
+                tracks.add(tagged)
+            }
+        } finally {
+            runCatching { mmr?.release() }
+        }
+        return Triple(tracks, skipped, artwork)
     }
 
     private fun queryMediaStore(): List<MediaRow> {
@@ -187,8 +290,17 @@ internal class LocalLibraryScanner(
         )
     }
 
-    private fun extractArtwork(mmr: MediaMetadataRetriever, track: LocalTrack): LocalArtwork? {
+    private fun extractArtwork(
+        mmr: MediaMetadataRetriever,
+        artworkByRawHash: MutableMap<String, LocalArtwork>,
+    ): LocalArtwork? {
         val bytes = mmr.embeddedPicture ?: return null
+        val digest = MessageDigest.getInstance("SHA-256")
+        val rawHash = digest.digest(bytes).joinToString("") { "%02x".format(it) }
+        artworkByRawHash[rawHash]?.let { cached ->
+            val cachedFile = File(context.filesDir, cached.relativePath)
+            if (cachedFile.isFile && cachedFile.length() > 0L) return cached
+        }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
@@ -204,12 +316,17 @@ internal class LocalLibraryScanner(
         } finally {
             if (!bitmap.isRecycled) bitmap.recycle()
         }
-        val hash = MessageDigest.getInstance("SHA-256").digest(out).joinToString("") { "%02x".format(it) }
-        val relativePath = "artwork-local/${trackIdFor(track.mediaId)}.jpg"
+        digest.reset()
+        val hash = digest.digest(out).joinToString("") { "%02x".format(it) }
+        val relativePath = "artwork-local/$hash.jpg"
         val target = File(context.filesDir, relativePath)
-        target.parentFile?.mkdirs()
-        target.outputStream().use { it.write(out) }
-        return LocalArtwork(relativePath = relativePath, sha256 = hash, sizeBytes = out.size.toLong(), mime = "image/jpeg")
+        if (!target.isFile || target.length() == 0L) {
+            target.parentFile?.mkdirs()
+            target.outputStream().use { it.write(out) }
+        }
+        val result = LocalArtwork(relativePath = relativePath, sha256 = hash, sizeBytes = out.size.toLong(), mime = "image/jpeg")
+        artworkByRawHash[rawHash] = result
+        return result
     }
 }
 

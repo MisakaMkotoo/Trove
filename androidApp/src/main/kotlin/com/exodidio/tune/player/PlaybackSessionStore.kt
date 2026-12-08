@@ -5,7 +5,6 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.first
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
@@ -23,7 +22,7 @@ internal data class PlaybackSession(
     val positionMs: Long = 0L,
 )
 
-private val PlaybackSessionJson = Json { ignoreUnknownKeys = true }
+private val PlaybackSessionJson = com.exodidio.tune.serialization.TuneJson.Lenient
 
 /** Accept queue-only sessions written before position persistence was added. */
 internal fun decodePlaybackSession(encoded: String): PlaybackSession {

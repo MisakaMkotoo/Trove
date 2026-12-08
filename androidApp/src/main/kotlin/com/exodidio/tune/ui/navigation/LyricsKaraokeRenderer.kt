@@ -1,7 +1,12 @@
 package com.exodidio.tune.ui.navigation
 
+import android.graphics.BitmapShader
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
+import android.graphics.RuntimeShader
+import android.graphics.Shader
+import android.os.Build
+import android.util.LruCache
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -27,7 +32,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -57,7 +65,6 @@ import kotlin.math.cos
 import kotlin.math.cosh
 import kotlin.math.exp
 import kotlin.math.roundToInt
-import kotlin.math.sin
 import kotlin.math.sinh
 import kotlin.math.sqrt
 
@@ -121,7 +128,7 @@ internal fun rememberLyricClock(
     val state = remember(trackKey) { mutableLongStateOf(initialPositionMs) }
     val latestPosition = rememberUpdatedState(positionProvider)
     val latestPlaying = rememberUpdatedState(isPlaying)
-    // 常驻单循环：200ms tick 只更新基准，不重启循环，避免每秒周期性掉帧。
+    // 播放时才逐帧插值；暂停后不再请求帧，只在位置变化（seek/偏移）时更新。
     LaunchedEffect(trackKey) {
         val initial = initialPositionMs
         val clock = LyricClockState(
@@ -130,15 +137,33 @@ internal fun rememberLyricClock(
             startedAtFrameNs = withFrameNanos { it },
             currentMs = initial,
         )
-        while (true) {
-            val frame = withFrameNanos { it }
-            state.longValue = stepLyricClock(
-                clock = clock,
-                tick = latestPosition.value(),
-                isPlaying = latestPlaying.value,
-                frameNs = frame,
-            )
-        }
+        snapshotFlow { latestPlaying.value }
+            .distinctUntilChanged()
+            .collectLatest { playing ->
+                if (playing) {
+                    val start = latestPosition.value()
+                    clock.lastTick = start
+                    clock.base = start
+                    clock.currentMs = start
+                    clock.startedAtFrameNs = withFrameNanos { it }
+                    while (true) {
+                        val frame = withFrameNanos { it }
+                        state.longValue = stepLyricClock(
+                            clock = clock,
+                            tick = latestPosition.value(),
+                            isPlaying = true,
+                            frameNs = frame,
+                        )
+                    }
+                } else {
+                    val frozen = latestPosition.value()
+                    clock.lastTick = frozen
+                    clock.base = frozen
+                    clock.currentMs = frozen
+                    state.longValue = frozen
+                    snapshotFlow { latestPosition.value() }.collect { state.longValue = it }
+                }
+            }
     }
     return state
 }
@@ -205,7 +230,122 @@ private fun InterludeDots(
     }
 }
 
-/** 当前行的逐字扫亮 + 逐段上抬；字形预生成位图，逐帧只做 GPU 合成。 */
+private const val KaraokeSweepShader = """
+uniform shader glyph;
+uniform float dy;
+uniform float fadeStart;
+uniform float fadeWidth;
+uniform float brightAlpha;
+half4 main(float2 coord) {
+    half4 c = glyph.eval(float2(coord.x, coord.y - dy));
+    float mask = clamp((fadeStart + fadeWidth - coord.x) / max(fadeWidth, 1.0), 0.0, 1.0);
+    return c * half(mask * brightAlpha);
+}
+"""
+
+private class KaraokeDrawPaints {
+    val bitmapPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        isFilterBitmap = true
+        color = android.graphics.Color.WHITE
+    }
+    val maskPaint = android.graphics.Paint().apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+    }
+    private val maskMatrix = android.graphics.Matrix()
+    private var cachedFadeWidth = -1f
+    private var cachedShader: android.graphics.LinearGradient? = null
+
+    private val sweepShader: RuntimeShader? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        runCatching { RuntimeShader(KaraokeSweepShader) }.getOrNull()
+    } else {
+        null
+    }
+    private val sweepPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        isFilterBitmap = true
+    }
+    private var cachedGlyphBitmap: android.graphics.Bitmap? = null
+    private var cachedGlyphShader: BitmapShader? = null
+
+    fun sweepPaintFor(
+        lineBitmap: android.graphics.Bitmap,
+        dy: Float,
+        fadeStart: Float,
+        fadeWidth: Float,
+        brightAlpha: Int,
+    ): android.graphics.Paint? {
+        val shader = sweepShader ?: return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        val glyphShader = if (cachedGlyphBitmap === lineBitmap && cachedGlyphShader != null) {
+            cachedGlyphShader!!
+        } else {
+            BitmapShader(lineBitmap, Shader.TileMode.DECAL, Shader.TileMode.DECAL).also {
+                cachedGlyphBitmap = lineBitmap
+                cachedGlyphShader = it
+            }
+        }
+        shader.setInputShader("glyph", glyphShader)
+        shader.setFloatUniform("dy", dy)
+        shader.setFloatUniform("fadeStart", fadeStart)
+        shader.setFloatUniform("fadeWidth", fadeWidth.coerceAtLeast(1f))
+        shader.setFloatUniform("brightAlpha", (brightAlpha / 255f).coerceIn(0f, 1f))
+        sweepPaint.shader = shader
+        return sweepPaint
+    }
+
+    fun maskPaintFor(fadeStart: Float, fadeWidth: Float): android.graphics.Paint {
+        val shader = if (cachedShader != null && cachedFadeWidth == fadeWidth) {
+            cachedShader!!
+        } else {
+            cachedFadeWidth = fadeWidth
+            android.graphics.LinearGradient(
+                0f,
+                0f,
+                fadeWidth,
+                0f,
+                0xFFFFFFFF.toInt(),
+                0x00FFFFFF,
+                Shader.TileMode.CLAMP,
+            ).also { cachedShader = it }
+        }
+        maskMatrix.setTranslate(fadeStart, 0f)
+        shader.setLocalMatrix(maskMatrix)
+        maskPaint.shader = shader
+        return maskPaint
+    }
+}
+
+private data class KaraokeLayoutKey(
+    val words: List<PlayerLyricWord>,
+    val lineText: String,
+    val style: TextStyle,
+    val maxWidthPx: Int,
+    val alignEnd: Boolean,
+)
+
+private object KaraokeWordLayoutCache {
+    private val cache = LruCache<KaraokeLayoutKey, KaraokeWordLayout>(8)
+
+    fun getOrCreate(
+        words: List<PlayerLyricWord>,
+        lineText: String,
+        style: TextStyle,
+        maxWidthPx: Int,
+        measurer: TextMeasurer,
+        alignEnd: Boolean,
+    ): KaraokeWordLayout {
+        val key = KaraokeLayoutKey(words, lineText, style, maxWidthPx, alignEnd)
+        synchronized(cache) {
+            cache.get(key)?.takeIf { !it.lineBitmap.isRecycled }?.let { return it }
+        }
+        val created = layoutKaraokeWords(words, lineText, style, maxWidthPx, measurer, alignEnd)
+        synchronized(cache) {
+            cache.put(key, created)
+        }
+        return created
+    }
+}
+
+/** 当前行的逐字扫亮 + 逐段上抬；字形预生成位图，逐帧只做 GPU 合成，复用 Paint/Shader 避免 120Hz 分配。 */
 @Composable
 private fun WordKaraokeLine(
     words: List<PlayerLyricWord>,
@@ -220,9 +360,13 @@ private fun WordKaraokeLine(
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val layout = remember(words, lineText, style, maxWidthPx, textMeasurer, alignEnd) {
-        layoutKaraokeWords(words, lineText, style, maxWidthPx, textMeasurer, alignEnd)
+        KaraokeWordLayoutCache.getOrCreate(words, lineText, style, maxWidthPx, textMeasurer, alignEnd)
     }
-    val liftPx = with(density) { 1.5.dp.toPx() }
+    val drawPaints = remember { KaraokeDrawPaints() }
+    // 幅度跟随字号（0.05em），限制在 1.5–4dp，避免不同字号档位下手感不一致。
+    val liftPx = with(density) {
+        (style.fontSize.toPx() * 0.05f).coerceIn(1.5.dp.toPx(), 4.dp.toPx())
+    }
     Canvas(
         Modifier
             .fillMaxWidth()
@@ -230,10 +374,7 @@ private fun WordKaraokeLine(
     ) {
         val positionMs = clock.value
         val native = drawContext.canvas.nativeCanvas
-        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            isFilterBitmap = true
-            this.color = android.graphics.Color.WHITE
-        }
+        val paint = drawPaints.bitmapPaint
         val dimAlpha = (255 * rowAlpha * 0.26f).roundToInt().coerceIn(0, 255)
         val brightAlpha = (255 * rowAlpha).roundToInt().coerceIn(0, 255)
         val lineBitmap = layout.lineBitmap
@@ -242,13 +383,16 @@ private fun WordKaraokeLine(
             val start = item.word.startMs
             val filled = positionMs >= start
             val completed = positionMs >= start + duration
-            val liftDuration = (maxOf(1_000f, duration.toFloat()) * 1.4f).coerceAtLeast(1f)
+            // 抬升跟随词的实际时长（+320ms 收尾）：短词快抬、长词慢抬，不再用 1s 下限。
+            val liftDuration = (duration.toFloat() + 320f).coerceAtLeast(1f)
             val liftProgress = if (filled) {
                 ((positionMs - start).toFloat() / liftDuration).coerceIn(0f, 1f)
             } else {
                 0f
             }
-            val liftFactor = (liftProgress + sin(Math.PI.toFloat() * liftProgress)).coerceIn(0f, 2f)
+            // smootherStep：两端缓入缓出，避免“先猛后拖”。
+            val liftFactor = liftProgress * liftProgress * liftProgress *
+                (liftProgress * (liftProgress * 6f - 15f) + 10f)
             val top = if (filled) item.top - liftPx * liftFactor else item.top
             drawClippedLine(
                 native, paint, lineBitmap, dimAlpha,
@@ -265,7 +409,17 @@ private fun WordKaraokeLine(
                     val fadeWidth = (item.height * 0.5f).coerceAtLeast(1f)
                     val fadeStart = item.x + (item.width + fadeWidth) * progress - fadeWidth
                     val fadeEnd = fadeStart + fadeWidth
-                    drawMaskedWord(native, paint, lineBitmap, item, top, fadeStart, fadeEnd, brightAlpha)
+                    drawMaskedWord(
+                        native = native,
+                        drawPaints = drawPaints,
+                        lineBitmap = lineBitmap,
+                        item = item,
+                        top = top,
+                        fadeStart = fadeStart,
+                        fadeEnd = fadeEnd,
+                        fadeWidth = fadeWidth,
+                        brightAlpha = brightAlpha,
+                    )
                 }
             }
         }
@@ -291,39 +445,54 @@ private fun drawClippedLine(
     native.restoreToCount(save)
 }
 
-/** 用整行统一的全局渐变给单个词上亮色；渐变位置换算到词内坐标，超出部分自然饱和。 */
+/**
+ * 用整行统一的渐变给单个词上亮色：
+ * - API 33+ 使用缓存 RuntimeShader 单 pass 绘制，彻底消除逐帧 saveLayer；
+ * - 低版本已扫亮段直接 drawClippedLine，仅对极窄渐变过渡带使用 saveLayer。
+ */
 private fun drawMaskedWord(
     native: android.graphics.Canvas,
-    paint: android.graphics.Paint,
+    drawPaints: KaraokeDrawPaints,
     lineBitmap: android.graphics.Bitmap,
     item: KaraokeWordItem,
     top: Float,
     fadeStart: Float,
     fadeEnd: Float,
+    fadeWidth: Float,
     brightAlpha: Int,
 ) {
-    val startFraction = ((fadeStart - item.x) / item.width).coerceIn(0f, 1f)
-    val endFraction = ((fadeEnd - item.x) / item.width).coerceIn(0f, 1f)
-    if (endFraction <= startFraction) return
     val left = item.x
     val right = item.x + item.width
-    val layer = native.saveLayer(left, top, right, top + item.height, null)
-    native.clipRect(left, top, right, top + item.height)
-    paint.alpha = brightAlpha
-    native.drawBitmap(lineBitmap, 0f, top - item.top, paint)
-    val maskPaint = android.graphics.Paint().apply {
-        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-        shader = android.graphics.LinearGradient(
-            left,
-            0f,
-            right,
-            0f,
-            intArrayOf(0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt(), 0x00FFFFFF, 0x00FFFFFF),
-            floatArrayOf(0f, startFraction, endFraction, 1f),
-            android.graphics.Shader.TileMode.CLAMP,
+    if (fadeEnd <= left || fadeStart >= right) return
+    val dy = top - item.top
+    val runtimePaint = drawPaints.sweepPaintFor(lineBitmap, dy, fadeStart, fadeWidth, brightAlpha)
+    if (runtimePaint != null) {
+        native.drawRect(left, top, right, top + item.height, runtimePaint)
+        return
+    }
+    val solidRight = minOf(fadeStart, right)
+    if (solidRight > left) {
+        drawClippedLine(
+            native = native,
+            paint = drawPaints.bitmapPaint,
+            lineBitmap = lineBitmap,
+            alpha = brightAlpha,
+            left = left,
+            top = top,
+            width = solidRight - left,
+            height = item.height,
+            dy = dy,
         )
     }
-    native.drawRect(left, top, right, top + item.height, maskPaint)
+    val stripLeft = maxOf(left, fadeStart)
+    val stripRight = minOf(right, fadeEnd)
+    if (stripRight <= stripLeft) return
+    val layer = native.saveLayer(stripLeft, top, stripRight, top + item.height, null)
+    native.clipRect(stripLeft, top, stripRight, top + item.height)
+    drawPaints.bitmapPaint.alpha = brightAlpha
+    native.drawBitmap(lineBitmap, 0f, dy, drawPaints.bitmapPaint)
+    val maskPaint = drawPaints.maskPaintFor(fadeStart, fadeWidth)
+    native.drawRect(stripLeft, top, stripRight, top + item.height, maskPaint)
     native.restoreToCount(layer)
 }
 
@@ -500,7 +669,7 @@ private fun DrawScope.drawVerticalAlphaMask(
             xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
             shader = android.graphics.LinearGradient(
                 0f, firstY, 0f, lastY,
-                colors, positions, android.graphics.Shader.TileMode.CLAMP,
+                colors, positions, Shader.TileMode.CLAMP,
             )
         }
     }
@@ -543,6 +712,14 @@ internal fun springStepResponse(stiffness: Float, seconds: Float): Float {
 
 internal const val LyricTrailMaxRows = 6
 
+private val LyricTrailSprings = Array(LyricTrailMaxRows + 1) { distance ->
+    spring<Float>(
+        stiffness = (240f - distance * 35f).coerceAtLeast(130f),
+        dampingRatio = 1f,
+    )
+}
+private val LyricActiveSpring = spring<Float>(stiffness = 160f, dampingRatio = 1f)
+
 @Composable
 internal fun SyncedLyricRow(
     line: PlayerLyricLine,
@@ -565,13 +742,8 @@ internal fun SyncedLyricRow(
         2 -> 0.15f
         else -> 0.10f
     }
-    val effectSpring = remember(distance) {
-        spring<Float>(
-            stiffness = (240f - distance.coerceIn(0, LyricTrailMaxRows) * 35f).coerceAtLeast(130f),
-            dampingRatio = 1f,
-        )
-    }
-    val activeSpring = remember { spring<Float>(stiffness = 160f, dampingRatio = 1f) }
+    val effectSpring = LyricTrailSprings[distance.coerceIn(0, LyricTrailMaxRows)]
+    val activeSpring = LyricActiveSpring
     val primaryBase = if (fullscreen) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.headlineSmall
     val linePrimaryBase = if (line.isCountdown) {
         primaryBase.copy(
@@ -597,13 +769,14 @@ internal fun SyncedLyricRow(
         animationSpec = tween(200),
         label = "synced-lyric-fallen-alpha",
     )
-    val scale by animateFloatAsState(if (distance == 0) 1.07f else 1f, activeSpring, label = "synced-lyric-scale")
-    val activeOffsetPx = with(density) { 6.dp.toPx() }
-    val animatedTranslationY by animateFloatAsState(
-        if (distance == 0) -activeOffsetPx else 0f,
-        activeSpring,
-        label = "synced-lyric-offset",
+    val activeProgress by animateFloatAsState(
+        targetValue = if (distance == 0) 1f else 0f,
+        animationSpec = activeSpring,
+        label = "synced-lyric-active",
     )
+    val scale = 1f + 0.07f * activeProgress
+    val activeOffsetPx = with(density) { 6.dp.toPx() }
+    val animatedTranslationY = -activeOffsetPx * activeProgress
     val lyricInteractionSource = remember { MutableInteractionSource() }
     val textAlign = if (line.alignEnd) TextAlign.End else TextAlign.Start
     Column(
@@ -721,6 +894,7 @@ private fun AccompanimentRow(
         }
     }
     val progress = remember { Animatable(if (visible.value) 1f else 0f) }
+    val showContent by remember { derivedStateOf { progress.value > 0.001f || visible.value } }
     LaunchedEffect(visible.value) {
         progress.animateTo(if (visible.value) 1f else 0f, tween(AccompanimentFadeMs))
     }
@@ -740,6 +914,7 @@ private fun AccompanimentRow(
                 layout(placeable.width, height) { placeable.place(0, 0) }
             },
     ) {
+        if (!showContent) return@Box
         val alpha = (progress.value * AccompanimentAlpha * rowAlpha).coerceIn(0f, 1f)
         if (accompaniment.words.isNotEmpty() && clock != null && maxWidthPx > 0) {
             WordKaraokeLine(

@@ -41,6 +41,17 @@ internal val LocalSharedTransitionScope = staticCompositionLocalOf<SharedTransit
 internal val LocalPageAnimatedVisibilityScope = staticCompositionLocalOf<AnimatedVisibilityScope?> { null }
 
 /**
+ * 该页面进入动画是否完整播完。打开途中被返回打断时为 false：
+ * 此时退场不能再等 300ms 延后淡出，否则会留下一张裁剪后的静止帧。
+ */
+internal val LocalPageEnterCompleted = androidx.compose.runtime.compositionLocalOf { true }
+
+/** 每个页面条目是否完整播完进入动画；供 AnimatedContent 的退场分支判断是否要延后淡出。 */
+internal object ZoomEnterCompletion {
+    val completed = androidx.compose.runtime.mutableStateMapOf<Any, Boolean>()
+}
+
+/**
  * 缩放落点的圆角：方形卡片用 12dp；整行列表展开（行本身没有圆角）用 0dp。
  * 由来源端在点击时写入，目标页面容器按此决定圆角渐变的终点。
  */

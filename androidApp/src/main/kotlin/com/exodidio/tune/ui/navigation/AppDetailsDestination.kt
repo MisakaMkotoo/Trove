@@ -52,6 +52,7 @@ internal fun SharedEntityDetailsPage(
     selectedFolderId: String?,
     selectedGenreId: String?,
     selectedComposerId: String?,
+    neteasePageIdOverride: String? = null,
     selectedAlbumDetails: AlbumDetailsUiState,
     selectedPlaylistDetails: PlaylistDetailsUiState,
     selectedArtistDetails: ArtistDetailsUiState,
@@ -205,8 +206,13 @@ internal fun SharedEntityDetailsPage(
             modifier = Modifier.fillMaxSize(),
             hazeState = hazeState,
             reduceTransparency = reduceTransparency,
-            onOpenAlbum = { albumId -> onIntent(AppIntent.OpenAlbumDetails(albumId)) },
-            onOpenArtist = { artistId -> onIntent(AppIntent.OpenArtistDetails(artistId)) },
+            selectedIdOverride = neteasePageIdOverride,
+            onOpenAlbum = { albumId, name, coverUrl ->
+                if (albumId > 0L) onIntent(AppIntent.OpenNeteaseAlbum(albumId, name, coverUrl))
+            },
+            onOpenArtist = { artistId, name ->
+                if (artistId > 0L) onIntent(AppIntent.OpenNeteaseArtist(artistId, name))
+            },
             onOpenAccount = { onIntent(AppIntent.OpenAccount) },
             onTrackContextBottomSheet = onTrackContextBottomSheet,
             onNavigateBack = { onIntent(AppIntent.NavigateBack) },
@@ -216,6 +222,7 @@ internal fun SharedEntityDetailsPage(
             contentPadding = contentPadding,
             modifier = Modifier.fillMaxSize(),
             reduceTransparency = reduceTransparency,
+            selectedIdOverride = neteasePageIdOverride,
             playbackQueue = visiblePlaybackQueue,
             onOpenAlbum = { albumId, name, coverUrl ->
                 onIntent(AppIntent.OpenNeteaseAlbum(albumId, name, coverUrl))

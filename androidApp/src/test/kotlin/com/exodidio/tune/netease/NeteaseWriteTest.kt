@@ -300,6 +300,36 @@ class NeteaseWriteTest {
     }
 
     @Test
+    fun rapidToggleCoalescesIntoFinalTarget() = runTest {
+        val gate = CompletableDeferred<Result<Long?>>()
+        val calls = mutableListOf<Pair<Long, Boolean>>()
+        val machine = NeteaseLikeStateMachine(
+            scope = backgroundScope,
+            hasSession = { true },
+            resolveUid = { "123" },
+            fetchLikeList = { Result.success(emptySet()) },
+            apiLikeTrack = { songId, liked ->
+                calls += songId to liked
+                if (liked) gate.await() else Result.success(1L)
+            },
+        )
+
+        val first = async { machine.setTrackLiked(66L, true, null) }
+        advanceUntilIdle()
+        assertTrue(66L in machine.likedSongIds.value)
+
+        // 发送期间再点一次：乐观返回，不等上一次网络。
+        val second = machine.setTrackLiked(66L, false, null)
+        assertTrue(second.isSuccess)
+        assertFalse(66L in machine.likedSongIds.value)
+
+        gate.complete(Result.success(1L))
+        assertTrue(first.await().isSuccess)
+        assertEquals(listOf(66L to true, 66L to false), calls)
+        assertFalse(66L in machine.likedSongIds.value)
+    }
+
+    @Test
     fun playlistStateMachineUpdatesOnlyChangedFieldsAndSerializesPerPlaylist() = runTest {
         val revision = AtomicLong(1L)
         var nameCalls = 0
@@ -759,6 +789,8 @@ class NeteaseWriteTest {
         assertEquals(1, week.size)
         assertEquals(15, week.first().playCount)
         assertEquals(100, week.first().score)
+        // 请求“全部时间”时，只有 weekData 不能冒充 allData。
+        assertTrue(NeteaseClient.parseUserPlayRecords(rankRoot, allTime = true).isEmpty())
 
         val privateRoot = buildJsonObject { put("code", -2) }
         val err = runCatching { NeteaseClient.parseUserPlayRecords(privateRoot, allTime = true) }.exceptionOrNull()

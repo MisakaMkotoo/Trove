@@ -93,6 +93,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -103,12 +104,13 @@ import com.exodidio.tune.ui.theme.LocalTuneColors
 import com.kyant.backdrop.asAndroidRuntimeShader
 import com.kyant.backdrop.drawPlainBackdrop
 import com.kyant.backdrop.effects.blur
-import dev.chrisbanes.haze.HazeInputScale
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazePerformanceMode
+import dev.chrisbanes.haze.HazeProgressive
 import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.HazeColorEffect
-import dev.chrisbanes.haze.blur.HazeProgressive
-import dev.chrisbanes.haze.blur.blurEffect
-import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.blur.hazeBlur
 import dev.chrisbanes.haze.hazeSource
 import kotlin.math.PI
 import kotlin.math.cos
@@ -396,17 +398,22 @@ private fun Modifier.headerHazeGlass(
     val maxTintAlpha = if (dark) 0.40f else 0.44f
     val tintBrush = Brush.verticalGradient(colorStops = headerGlassTintStops(baseSurface, maxTintAlpha))
     val blurDp = (LocalLiquidGlassBlurDp.current.dp * 1.15f).coerceIn(10.dp, 18.dp)
-    return hazeEffect(state = hazeState) {
-        blurEffect {
-            blurRadius = blurDp
-            this.alpha = alpha.coerceIn(0f, 1f)
-            colorEffects = listOf(HazeColorEffect.tint(tintBrush))
-            progressive = HazeProgressive.verticalGradient(
-                startIntensity = 1f,
-                endIntensity = 0f,
-            )
-        }
-    }
+    return hazeBlur(
+        input = HazeInput.Sources(hazeState),
+        style = remember(blurDp, tintBrush, alpha) {
+            HazeBlurStyle {
+                blurRadius(blurDp)
+                alpha(alpha.coerceIn(0f, 1f))
+                colorEffects(listOf(HazeColorEffect.tint(tintBrush)))
+                progressive(
+                    HazeProgressive.verticalGradient(
+                        startIntensity = 1f,
+                        endIntensity = 0f,
+                    ),
+                )
+            }
+        },
+    )
 }
 
 /**
@@ -501,21 +508,25 @@ internal fun Modifier.headerGlassSurface(
         val tintBrush = Brush.verticalGradient(
             colorStops = headerGlassTintStops(baseSurface, maxTintAlpha),
         )
-        val preferMaskOnOldApi = Build.VERSION.SDK_INT <= 32
+        val performanceMode = HazePerformanceMode.Balanced
         return clip(RectangleShape)
-            .hazeEffect(hazeState) {
-                inputScale = HazeInputScale.None
-                blurEffect {
-                    blurRadius = 16.dp
-                    noiseFactor = 0f
-                    progressive = HazeProgressive.verticalGradient(
-                        easing = SmoothHeaderGlassEasing,
-                        startIntensity = 1f,
-                        endIntensity = 0f,
-                        preferPerformance = preferMaskOnOldApi,
-                    )
-                }
-            }
+            .hazeBlur(
+                input = HazeInput.Sources(hazeState),
+                style = remember {
+                    HazeBlurStyle {
+                        blurRadius(16.dp)
+                        noiseFactor(0f)
+                        progressive(
+                            HazeProgressive.verticalGradient(
+                                easing = SmoothHeaderGlassEasing,
+                                startIntensity = 1f,
+                                endIntensity = 0f,
+                            ),
+                        )
+                    }
+                },
+                performanceMode = performanceMode,
+            )
             .background(tintBrush)
     }
 
@@ -713,6 +724,8 @@ fun StackPageHeader(
                     content = {
                         AnimatedContent(
                             targetState = HeaderTitle(stackKey = titleStackKey, text = title),
+                            // 行容器是满高约束：内容必须垂直居中，否则标题会被顶对齐（比按钮高约 13dp）。
+                            contentAlignment = Alignment.Center,
                             transitionSpec = {
                                 if (animateChanges && !reduceMotion) {
                                     (
@@ -737,6 +750,12 @@ fun StackPageHeader(
                                         fontSize = 17.sp,
                                         lineHeight = 22.sp,
                                         fontWeight = FontWeight.SemiBold,
+                                        // lineHeight 多出的 leading 默认加在基线下方，会让字形整体偏高；
+                                        // 居中行高让标题视觉中心与右侧按钮中心对齐。
+                                        lineHeightStyle = LineHeightStyle(
+                                            alignment = LineHeightStyle.Alignment.Center,
+                                            trim = LineHeightStyle.Trim.None,
+                                        ),
                                     )
                                 } else {
                                     MaterialTheme.typography.headlineLarge
@@ -752,7 +771,9 @@ fun StackPageHeader(
                     val rightBoundPx = (constraints.maxWidth - rightSlotWidth.roundToPx()).coerceIn(leftBoundPx, constraints.maxWidth)
                     val maxTitleWidth = (rightBoundPx - leftBoundPx).coerceAtLeast(0)
                     val placeable = measurables.firstOrNull()?.measure(
-                        constraints.copy(minWidth = 0, maxWidth = maxTitleWidth),
+                        // minHeight 必须放开：满高约束会让文字在 156px 盒子里按顶部绘制，
+                        // 即使外层居中也会整体偏高。
+                        constraints.copy(minWidth = 0, minHeight = 0, maxWidth = maxTitleWidth),
                     )
                     layout(constraints.maxWidth, constraints.maxHeight) {
                         if (placeable != null) {

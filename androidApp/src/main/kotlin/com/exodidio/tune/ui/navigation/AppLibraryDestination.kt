@@ -92,6 +92,7 @@ internal fun LibraryDestinationPages(
     onTrackFavoriteToggle: (String, Boolean) -> Unit,
     onTrackContextBottomSheet: (TrackContextBottomSheetRequest) -> Unit,
     onTracksRemovedFromLibrary: (List<String>) -> Unit,
+    onTracksDeletedFromDevice: (List<String>) -> Unit = onTracksRemovedFromLibrary,
     insight: InsightDestinationModel = InsightDestinationModel(),
     insightListState: LazyListState = rememberLazyListState(),
 ) {
@@ -228,6 +229,7 @@ internal fun LibraryDestinationPages(
             onTrackArtistClick = { artist -> onIntent(AppIntent.OpenArtistDetails(artist.id)) },
             onTrackContextBottomSheet = onTrackContextBottomSheet,
             onTracksRemovedFromLibrary = onTracksRemovedFromLibrary,
+            onTracksDeletedFromDevice = onTracksDeletedFromDevice,
         )
         AppStackPage.LibraryPlaylists -> if (mergeMineAndLibrary) {
             MergedLibraryPlaylistsContent(
@@ -294,6 +296,7 @@ internal fun LibraryDestinationPages(
             onFilterQueryChange = library.tracks.onFilterQueryChange,
             onTrackContextBottomSheet = onTrackContextBottomSheet,
             onTracksRemovedFromLibrary = onTracksRemovedFromLibrary,
+            onTracksDeletedFromDevice = onTracksDeletedFromDevice,
         )
         AppStackPage.MineCreatedPlaylists -> MinePlaylistsContent(
             saved = false,
@@ -368,8 +371,12 @@ internal fun LibraryDestinationPages(
             modifier = Modifier.fillMaxSize(),
             hazeState = hazeState,
             reduceTransparency = reduceTransparency,
-            onOpenAlbum = { albumId -> onIntent(AppIntent.OpenAlbumDetails(albumId)) },
-            onOpenArtist = { artistId -> onIntent(AppIntent.OpenArtistDetails(artistId)) },
+            onOpenAlbum = { albumId, name, coverUrl ->
+                if (albumId > 0L) onIntent(AppIntent.OpenNeteaseAlbum(albumId, name, coverUrl))
+            },
+            onOpenArtist = { artistId, name ->
+                if (artistId > 0L) onIntent(AppIntent.OpenNeteaseArtist(artistId, name))
+            },
             onOpenAccount = { onIntent(AppIntent.OpenAccount) },
             onTrackContextBottomSheet = onTrackContextBottomSheet,
             onNavigateBack = { onIntent(AppIntent.NavigateBack) },

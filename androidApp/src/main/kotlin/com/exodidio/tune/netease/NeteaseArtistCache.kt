@@ -8,7 +8,6 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 @Serializable
 internal data class CachedArtistDetail(
@@ -23,10 +22,7 @@ internal data class CachedArtistDetail(
 internal object NeteaseArtistCache {
     private const val FileName = "netease-artist-detail.json"
     private const val MaxEntries = 12
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
+    private val json = com.exodidio.tune.serialization.TuneJson.EncodeDefaults
 
     private fun file(context: Context): File = File(context.filesDir, FileName)
 

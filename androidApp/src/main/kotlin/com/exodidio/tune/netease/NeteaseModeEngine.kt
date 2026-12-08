@@ -22,6 +22,9 @@ internal object NeteaseModeEngine {
     private val recentHeartbeatIds = ArrayDeque<Long>()
     private var lastHeartbeatSongId: Long? = null
     private var cachedHeartbeatPlaylistId: String? = null
+    // 一次接口返回的候选歌（count=10），按 seed 复用，避免每补一首就重新请求。
+    private val heartbeatCandidates = ArrayDeque<NeteaseEntryPayload>()
+    private var heartbeatCandidatesSeed: Long? = null
 
     private val _roamEnabled = MutableStateFlow(false)
     val roamEnabled: StateFlow<Boolean> = _roamEnabled.asStateFlow()
@@ -120,6 +123,8 @@ internal object NeteaseModeEngine {
                 similarSeedSongId = null
             } else {
                 recentHeartbeatIds.clear()
+                heartbeatCandidates.clear()
+                heartbeatCandidatesSeed = null
             }
         }
     }
@@ -130,6 +135,8 @@ internal object NeteaseModeEngine {
             if (enabled) {
                 _heartbeatEnabled.value = false
                 recentHeartbeatIds.clear()
+                heartbeatCandidates.clear()
+                heartbeatCandidatesSeed = null
                 _similarEnabled.value = false
                 recentSimilarIds.clear()
                 similarSeedSongId = null
@@ -145,6 +152,8 @@ internal object NeteaseModeEngine {
             if (enabled) {
                 _heartbeatEnabled.value = false
                 recentHeartbeatIds.clear()
+                heartbeatCandidates.clear()
+                heartbeatCandidatesSeed = null
                 _roamEnabled.value = false
                 recentRoamIds.clear()
             } else {
@@ -403,6 +412,65 @@ internal object NeteaseModeEngine {
     }
 
     private suspend fun fetchNextHeartbeat(context: Context, seed: Long, startSongId: Long): NeteaseEntryRecord? {
+        val entry = synchronized(modeHistoryLock) { takeHeartbeatCandidate(seed) }
+            ?: run {
+                val list = requestHeartbeatCandidates(context, seed, startSongId)
+                if (list.isEmpty()) return null
+                synchronized(modeHistoryLock) {
+                    refillHeartbeatCandidates(seed, list)
+                    takeHeartbeatCandidate(seed)
+                }
+            }
+            ?: return null
+        synchronized(modeHistoryLock) {
+            lastHeartbeatSongId = entry.songId
+            recentHeartbeatIds.addLast(entry.songId)
+            while (recentHeartbeatIds.size > 20) recentHeartbeatIds.removeFirst()
+        }
+        val record = NeteaseEntryRecord(
+            songId = entry.songId,
+            title = entry.title,
+            artists = entry.artists,
+            album = entry.album,
+            durationMs = entry.durationMs,
+            coverUrl = entry.coverUrl,
+        )
+        // 心动模式没有歌单条目可走 ensureEntryCovers，这里单独把封面落盘，播放器才拿得到 artworkPath。
+        val coverDir = File(context.filesDir, "netease-covers").apply { mkdirs() }
+        val cover = NeteaseMediaHelper.downloadCover(context, coverDir, record)
+        Log.d("NeteaseRepo", "hb cover url=${entry.coverUrl.isNotBlank()} file=${cover?.name ?: "none"}")
+        return record.copy(coverPath = cover?.absolutePath)
+    }
+
+    private fun takeHeartbeatCandidate(seed: Long): NeteaseEntryPayload? {
+        if (heartbeatCandidatesSeed != seed) {
+            heartbeatCandidates.clear()
+            heartbeatCandidatesSeed = null
+            return null
+        }
+        if (heartbeatCandidates.isEmpty()) return null
+        val picked = heartbeatCandidates.firstOrNull { payload ->
+            payload.songId !in recentHeartbeatIds &&
+                AndroidSyncRuntime.syncStore.trackForPlayback("netease:${payload.songId}") == null
+        } ?: heartbeatCandidates.firstOrNull { it.songId !in recentHeartbeatIds }
+            ?: heartbeatCandidates.firstOrNull()
+            ?: return null
+        heartbeatCandidates.remove(picked)
+        return picked
+    }
+
+    private fun refillHeartbeatCandidates(seed: Long, list: List<NeteaseEntryPayload>) {
+        heartbeatCandidatesSeed = seed
+        heartbeatCandidates.clear()
+        val fresh = list.filter { it.songId !in recentHeartbeatIds }
+        heartbeatCandidates.addAll(fresh.ifEmpty { list })
+    }
+
+    private suspend fun requestHeartbeatCandidates(
+        context: Context,
+        seed: Long,
+        startSongId: Long,
+    ): List<NeteaseEntryPayload> {
         val primaryPid = heartbeatPlaylistId(context, seed)
         val cookie = NeteaseRepository.cookie(context)
         val fallbackPid = cachedHeartbeatPlaylistId?.takeIf { it != primaryPid }
@@ -422,33 +490,7 @@ internal object NeteaseModeEngine {
             if (list.isNotEmpty()) break
             delay(300)
         }
-        val entry = synchronized(modeHistoryLock) {
-            val picked = list.firstOrNull { payload ->
-                payload.songId !in recentHeartbeatIds &&
-                    AndroidSyncRuntime.syncStore.trackForPlayback("netease:${payload.songId}") == null
-            } ?: list.firstOrNull { it.songId !in recentHeartbeatIds }
-                ?: list.firstOrNull()
-            if (picked != null) {
-                lastHeartbeatSongId = picked.songId
-                recentHeartbeatIds.addLast(picked.songId)
-                while (recentHeartbeatIds.size > 20) recentHeartbeatIds.removeFirst()
-            }
-            picked
-        }
-        if (entry == null) return null
-        val record = NeteaseEntryRecord(
-            songId = entry.songId,
-            title = entry.title,
-            artists = entry.artists,
-            album = entry.album,
-            durationMs = entry.durationMs,
-            coverUrl = entry.coverUrl,
-        )
-        // 心动模式没有歌单条目可走 ensureEntryCovers，这里单独把封面落盘，播放器才拿得到 artworkPath。
-        val coverDir = File(context.filesDir, "netease-covers").apply { mkdirs() }
-        val cover = NeteaseMediaHelper.downloadCover(context, coverDir, record)
-        Log.d("NeteaseRepo", "hb cover url=${entry.coverUrl.isNotBlank()} file=${cover?.name ?: "none"}")
-        return record.copy(coverPath = cover?.absolutePath)
+        return list
     }
 
     /** 心动模式的 pid：普通歌单可用；私人雷达等特殊歌单接口会报“不支持该歌单类型”。 */

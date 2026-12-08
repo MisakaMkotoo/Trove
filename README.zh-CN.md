@@ -6,7 +6,7 @@
 <img src="https://img.shields.io/badge/license-GPLv3-orange" alt="License: GPL-3.0" />
 <img src="https://img.shields.io/badge/platform-Android%2012%2B-3DDC84?logo=android&logoColor=white" alt="Android 12+" />
 <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF" alt="Kotlin + Compose" />
-<img src="https://img.shields.io/badge/version-1.2.0--beta-blue" alt="Version 1.2.0-beta" />
+<img src="https://img.shields.io/badge/version-1.4.0--beta-blue" alt="Version 1.4.0-beta" />
 </p>
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a></p>
@@ -84,7 +84,7 @@
 
 ## 下载
 
-从 [Releases](https://github.com/MisakaMkotoo/Trove/releases) 下载 APK。当前版本：**1.2.0-beta**，
+从 [Releases](https://github.com/MisakaMkotoo/Trove/releases) 下载 APK。当前版本：**1.4.0-beta**，
 APK 按 ABI 拆分（`arm64-v8a` 优先，另有 `armeabi-v7a` 与 `x86_64`）。
 
 系统要求：**Android 12（API 31）及以上**（`targetSdk = 36`）。首次安装需要在系统设置里允许来自该来源的安装。

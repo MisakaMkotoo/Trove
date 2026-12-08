@@ -14,9 +14,14 @@ fun removeFeaturedLyricsTitle(value: String): String = value
 fun lyricsCandidateScore(candidate: LyricsCandidate, title: String, artist: String, durationSeconds: Int): Double {
     val titleSimilarity = lyricsSimilarity(normalizeLyricsText(candidate.title), title)
     if (titleSimilarity < .7) return -1.0
+    val artistSimilarity = lyricsSimilarity(normalizeLyricsText(candidate.artist), artist)
+    // 曲目元数据缺失时 duration=0：跳过时长项（不把候选全判死），权重按 0.5/0.3 归一。
+    if (durationSeconds <= 0 || candidate.durationSeconds <= 0.0) {
+        return titleSimilarity * .625 + artistSimilarity * .375
+    }
     val difference = abs(candidate.durationSeconds - durationSeconds)
     if (difference > 5.0) return -1.0
-    return titleSimilarity * .5 + lyricsSimilarity(normalizeLyricsText(candidate.artist), artist) * .3 + (1 - difference / 5) * .2
+    return titleSimilarity * .5 + artistSimilarity * .3 + (1 - difference / 5) * .2
 }
 
 fun bestLyricsCandidate(candidates: List<LyricsCandidate>, title: String, artist: String, durationSeconds: Int): LyricsCandidate? =

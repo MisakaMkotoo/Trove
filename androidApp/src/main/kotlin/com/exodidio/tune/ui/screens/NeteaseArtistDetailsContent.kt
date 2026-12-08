@@ -118,6 +118,8 @@ internal fun NeteaseArtistDetailsContent(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(),
     reduceTransparency: Boolean = false,
+    /** 栈条目参数：该页面自己的选中 id；为空时才回退到仓库的“当前选择”。 */
+    selectedIdOverride: String? = null,
     playbackQueue: PlaybackQueueSnapshot = PlaybackQueueSnapshot(),
     onOpenAlbum: (albumId: Long, name: String, coverUrl: String) -> Unit = { _, _, _ -> },
     onOpenArtist: (artistId: Long, name: String) -> Unit = { _, _ -> },
@@ -131,7 +133,8 @@ internal fun NeteaseArtistDetailsContent(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val detail by NeteaseRepository.artistDetail.collectAsStateWithLifecycle()
-    val selectedArtistId by NeteaseRepository.selectedArtistId.collectAsStateWithLifecycle()
+    val repoSelectedArtistId by NeteaseRepository.selectedArtistId.collectAsStateWithLifecycle()
+    val selectedArtistId = selectedIdOverride ?: repoSelectedArtistId
     val loggedIn by NeteaseRepository.loggedIn.collectAsStateWithLifecycle()
     val mine by NeteaseRepository.mine.collectAsStateWithLifecycle()
     val libraryTracks by AndroidSyncRuntime.syncStore.tracks.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -249,22 +252,16 @@ internal fun NeteaseArtistDetailsContent(
     val latestIsFollowed = rememberUpdatedState(isFollowed)
     ProvidePageTopBar(
         enabled = true,
-        signature = Triple(detail.artistId, detail.name, moreLabel),
+        // 关注按钮依赖登录态与关注状态，一并进签名，状态变化时重建顶栏。
+        signature = listOf(detail.artistId, detail.name, moreLabel, loggedIn, isFollowed),
     ) {
-        PageTopBarOverride(
-            actionsSpec = TuneTopBarActionsSpec(
-                primaryAction = TuneHeaderActionItem(
-                    id = "netease-artist-more",
-                    symbol = MaterialSymbols.MoreVert,
-                    label = moreLabel,
-                    onClick = {},
-                ),
-                primaryMenu = TuneHeaderPrimaryMenuSpec(
-                    key = "netease-artist-menu:${latestDetail.value.artistId}",
-                    width = 220.dp,
-                    offset = DpOffset(x = (-8).dp, y = 8.dp),
-                    shape = RoundedCornerShape(28.dp),
-                ) { dismiss ->
+        // 关注是高频操作：占据顶栏主按钮，原设置/更多按钮退到胶囊里。
+        val artistMoreMenu = TuneHeaderPrimaryMenuSpec(
+            key = "netease-artist-menu:${latestDetail.value.artistId}",
+            width = 220.dp,
+            offset = DpOffset(x = (-8).dp, y = 8.dp),
+            shape = RoundedCornerShape(28.dp),
+        ) { dismiss ->
                     val currentDetail = latestDetail.value
                     val currentFollowed = latestIsFollowed.value
                     val currentLoggedIn = latestLoggedIn.value
@@ -353,7 +350,46 @@ internal fun NeteaseArtistDetailsContent(
                             )
                         },
                     )
-                },
+                }
+        PageTopBarOverride(
+            actionsSpec = TuneTopBarActionsSpec(
+                primaryAction = TuneHeaderActionItem(
+                    id = "netease-artist-follow",
+                    symbol = if (isFollowed) MaterialSymbols.HeartMinus else MaterialSymbols.HeartPlus,
+                    label = if (isFollowed) unfollowLabel else followLabel,
+                    onClick = {
+                        if (loggedIn) {
+                            val nextFollowed = !isFollowed
+                            scope.launch {
+                                NeteaseRepository.setArtistFollowed(
+                                    context = context,
+                                    artist = MineArtist(
+                                        id = detail.artistId,
+                                        name = detail.name,
+                                        coverUrl = detail.coverUrl,
+                                    ),
+                                    artistId = detail.artistId,
+                                    follow = nextFollowed,
+                                ).onFailure { err ->
+                                    Toast.makeText(
+                                        context,
+                                        failedTemplate.replace("{err}", err.message.orEmpty()),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            }
+                        }
+                    },
+                ),
+                capsuleActions = listOf(
+                    TuneHeaderActionItem(
+                        id = "netease-artist-more",
+                        symbol = MaterialSymbols.MoreVert,
+                        label = moreLabel,
+                        onClick = {},
+                        menu = artistMoreMenu,
+                    ),
+                ),
             ),
         )
     }
@@ -511,19 +547,6 @@ internal fun NeteaseArtistDetailsContent(
                                     },
                                     onMoreClick = { contextTrackId = track.id },
                                     onLongClick = { contextTrackId = track.id },
-                                    trailingContent = {
-                                        IconButton(
-                                            onClick = { contextTrackId = track.id },
-                                            modifier = Modifier.width(38.dp).height(48.dp),
-                                        ) {
-                                            MaterialSymbol(
-                                                symbol = MaterialSymbols.MoreVert,
-                                                contentDescription = stringResource(R.string.album_row_more_options),
-                                                size = 20.dp,
-                                                tint = colors.textMuted,
-                                            )
-                                        }
-                                    },
                                 )
                             },
                         )

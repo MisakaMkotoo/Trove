@@ -4,9 +4,12 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.exodidio.tune.sync.AndroidSyncRuntime
+import com.exodidio.tune.sync.LibraryTrack
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -34,50 +37,57 @@ private fun PlaybackState.uiPositionOrNull(): Long? = when (this) {
 }
 
 /**
- * Android-only command boundary for the future UI. It deliberately does not
- * expose a platform decoder or a MediaCodec fallback.
+ * Android-only command boundary for the UI. Observes [stateStore] rather than
+ * reading static [PlaybackService] mutable fields.
  */
 internal class PlaybackController(
     private val context: Context,
     private val resolver: PlaybackItemResolver,
+    internal val stateStore: PlaybackStateStore = PlaybackStateStore(),
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val trackLookup: (String) -> LibraryTrack? = { id -> AndroidSyncRuntime.syncStore.trackForPlayback(id) },
 ) {
     private val preferences by lazy { PlaybackPreferences(context.applicationContext) }
-    val state: StateFlow<PlaybackState> get() = PlaybackService.state
-    private val positionScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val state: StateFlow<PlaybackState> get() = stateStore.state
+    private val positionScope = CoroutineScope(SupervisorJob(scope.coroutineContext[Job]) + Dispatchers.Default)
     /**
      * 高频播放位置，只给进度条/时间/歌词这类叶子订阅。
      * Preparing/Idle 等瞬时状态不发射，保留上一个位置，避免进度条闪回开头。
      */
-    val positionMs: StateFlow<Long> = PlaybackService.state
+    val positionMs: StateFlow<Long> = stateStore.state
         .mapNotNull { it.uiPositionOrNull() }
         .distinctUntilChanged()
         .stateIn(
             positionScope,
-            SharingStarted.Eagerly,
-            PlaybackService.state.value.uiPositionOrNull() ?: 0L,
+            SharingStarted.WhileSubscribed(stopTimeoutMillis = 5_000),
+            stateStore.state.value.uiPositionOrNull() ?: 0L,
         )
-    val queue: StateFlow<PlaybackQueueSnapshot> get() = PlaybackService.queueState
-    val artworkCrossfade: StateFlow<ArtworkCrossfadeTransition?> get() = PlaybackService.artworkCrossfade
-    val moodRadioActive: StateFlow<Boolean> get() = PlaybackService.moodRadioActive
-    val crossfadeSeconds: Flow<Int> get() = PlaybackService.crossfadeSeconds
-    val playbackSpeed: StateFlow<Float> get() = PlaybackService.playbackSpeed
-    val abLoopState: StateFlow<AbLoopState> get() = PlaybackService.abLoopState
-    val sleepTimerState: StateFlow<SleepTimerState> get() = PlaybackService.sleepTimerState
+    val queue: StateFlow<PlaybackQueueSnapshot> get() = stateStore.queueState
+    val artworkCrossfade: StateFlow<ArtworkCrossfadeTransition?> get() = stateStore.artworkCrossfade
+    val moodRadioActive: StateFlow<Boolean> get() = stateStore.moodRadioActive
+    val crossfadeSeconds: Flow<Int> get() = stateStore.crossfadeSeconds
+    val playbackSpeed: StateFlow<Float> get() = stateStore.playbackSpeed
+    val abLoopState: StateFlow<AbLoopState> get() = stateStore.abLoopState
+    val sleepTimerState: StateFlow<SleepTimerState> get() = stateStore.sleepTimerState
 
     // 连点同一首的防抖：短时间内重复的同一目标直接吞掉；若期间已切到其它歌则立即失效。
     private var lastTapTrackId: String? = null
     private var lastTapAtMs: Long = 0L
+
+    fun close() {
+        positionScope.cancel()
+    }
 
     private fun resetTapDebounce() {
         lastTapTrackId = null
         lastTapAtMs = 0L
     }
 
-    private fun currentActiveTrackId(): String? = when (val current = PlaybackService.state.value) {
+    private fun currentActiveTrackId(): String? = when (val current = stateStore.state.value) {
         is PlaybackState.Playing -> current.item.trackId
         is PlaybackState.Paused -> current.item.trackId
         is PlaybackState.Preparing -> current.item.trackId
-        else -> PlaybackService.queueState.value.currentTrackId
+        else -> stateStore.queueState.value.currentTrackId
     }
 
     private fun shouldDropRepeatedTap(trackId: String): Boolean {
@@ -107,41 +117,41 @@ internal class PlaybackController(
     }
 
     fun pause() {
-        if (PlaybackService.isRunning) startServiceSafe(PlaybackService.intent(context, PlaybackService.ActionPause))
+        if (stateStore.isRunning) startServiceSafe(PlaybackService.intent(context, PlaybackService.ActionPause))
     }
 
     fun resume() {
-        if (PlaybackService.isRunning || hasActiveTrack()) {
+        if (stateStore.isRunning || hasActiveTrack()) {
             dispatchPlaybackStart(PlaybackService.intent(context, PlaybackService.ActionResume))
         }
     }
 
     fun togglePlayPause() {
-        if (PlaybackService.isRunning || hasActiveTrack()) {
+        if (stateStore.isRunning || hasActiveTrack()) {
             dispatchPlaybackStart(PlaybackService.intent(context, PlaybackService.ActionToggle))
         }
     }
 
     fun stop() {
         resetTapDebounce()
-        if (PlaybackService.isRunning) startServiceSafe(PlaybackService.intent(context, PlaybackService.ActionStop))
+        if (stateStore.isRunning) startServiceSafe(PlaybackService.intent(context, PlaybackService.ActionStop))
     }
 
     fun clearQueue() {
         resetTapDebounce()
-        if (PlaybackService.isRunning) startServiceSafe(PlaybackService.intent(context, PlaybackService.ActionClearQueue))
+        if (stateStore.isRunning) startServiceSafe(PlaybackService.intent(context, PlaybackService.ActionClearQueue))
     }
 
     fun next() {
         resetTapDebounce()
-        if (PlaybackService.isRunning || hasActiveTrack()) {
+        if (stateStore.isRunning || hasActiveTrack()) {
             dispatchPlaybackStart(PlaybackService.intent(context, PlaybackService.ActionNext))
         }
     }
 
     fun previous() {
         resetTapDebounce()
-        if (PlaybackService.isRunning || hasActiveTrack()) {
+        if (stateStore.isRunning || hasActiveTrack()) {
             dispatchPlaybackStart(PlaybackService.intent(context, PlaybackService.ActionPrevious))
         }
     }
@@ -221,7 +231,7 @@ internal class PlaybackController(
 
     fun removeFromQueue(trackId: String) {
         resetTapDebounce()
-        if (PlaybackService.isRunning) {
+        if (stateStore.isRunning) {
             startServiceSafe(
                 PlaybackService.intent(context, PlaybackService.ActionRemove).putExtra(PlaybackService.TrackIdExtra, trackId),
             )
@@ -234,12 +244,12 @@ internal class PlaybackController(
     }
 
     fun syncPositionOnForeground() {
-        if (PlaybackService.isRunning) {
-            PlaybackService.syncPositionNow()
+        if (stateStore.isRunning) {
+            stateStore.syncPositionNow()
         }
     }
     fun seekTo(positionMs: Long) {
-        if (PlaybackService.isRunning) {
+        if (stateStore.isRunning) {
             startServiceSafe(
                 PlaybackService.intent(context, PlaybackService.ActionSeek).putExtra(PlaybackService.PositionMsExtra, positionMs),
             )
@@ -253,69 +263,58 @@ internal class PlaybackController(
      */
     fun setCrossfadeSeconds(seconds: Int) {
         val clamped = clampCrossfadeSeconds(seconds)
-        AndroidSyncRuntime.backgroundScope.launch {
+        scope.launch {
             preferences.setCrossfadeSeconds(clamped)
         }
     }
 
     fun setBlendArtworkDuringCrossfade(enabled: Boolean) {
-        AndroidSyncRuntime.backgroundScope.launch {
+        scope.launch {
             preferences.setBlendArtworkDuringCrossfade(enabled)
         }
     }
 
     fun setGaplessPlayback(enabled: Boolean) {
-        AndroidSyncRuntime.backgroundScope.launch {
+        scope.launch {
             preferences.setGaplessPlayback(enabled)
         }
     }
 
     fun setPlaybackSpeed(speed: Float) {
         val clamped = clampPlaybackSpeed(speed)
-        PlaybackService.playbackSpeed.value = clamped
-        if (PlaybackService.isRunning) {
+        if (stateStore.isRunning) {
             startServiceSafe(
                 PlaybackService.intent(context, PlaybackService.ActionSetSpeed)
                     .putExtra(PlaybackService.SpeedExtra, clamped),
             )
+        } else {
+            stateStore.playbackSpeed.value = clamped
         }
     }
 
     fun setCassetteScrub(active: Boolean, normalizedVelocity: Float) {
-        PlaybackService.updateCassetteScrub(
+        stateStore.updateCassetteScrub(
             active = active,
             pitchFactor = computeCassetteScrubPitch(active, normalizedVelocity),
         )
     }
 
-    fun readAudioLevels(outLevels: FloatArray): Boolean = PlaybackService.readAudioLevels(outLevels)
+    fun readAudioLevels(outLevels: FloatArray): Boolean = stateStore.readAudioLevels(outLevels)
 
     fun setAbLoopPointA() {
-        if (PlaybackService.isRunning) {
+        if (stateStore.isRunning) {
             startServiceSafe(PlaybackService.intent(context, PlaybackService.ActionSetAbLoopPointA))
         }
     }
 
     fun setAbLoopPointB() {
-        if (PlaybackService.isRunning) {
+        if (stateStore.isRunning) {
             startServiceSafe(PlaybackService.intent(context, PlaybackService.ActionSetAbLoopPointB))
         }
     }
 
     fun fineTuneAbLoop(isPointA: Boolean, deltaMs: Long) {
-        val (trackId, durationMs) = when (val current = PlaybackService.state.value) {
-            is PlaybackState.Playing -> current.item.trackId to current.durationMs
-            is PlaybackState.Paused -> current.item.trackId to current.durationMs
-            else -> return
-        }
-        PlaybackService.abLoopState.value = fineTuneAbLoop(
-            state = PlaybackService.abLoopState.value,
-            trackId = trackId,
-            isPointA = isPointA,
-            deltaMs = deltaMs,
-            durationMs = durationMs,
-        )
-        if (PlaybackService.isRunning) {
+        if (stateStore.isRunning) {
             startServiceSafe(
                 PlaybackService.intent(context, PlaybackService.ActionFineTuneAbLoop)
                     .putExtra(PlaybackService.AbLoopPointIsAExtra, isPointA)
@@ -325,20 +324,20 @@ internal class PlaybackController(
     }
 
     fun clearAbLoop() {
-        PlaybackService.abLoopState.value = AbLoopState()
-        if (PlaybackService.isRunning) {
+        if (stateStore.isRunning) {
             startServiceSafe(PlaybackService.intent(context, PlaybackService.ActionClearAbLoop))
+        } else {
+            stateStore.abLoopState.value = AbLoopState()
         }
     }
 
     fun deduplicateQueue(): Int {
         val activeIds = queue.value.activeTrackIds
         if (activeIds.size <= 1) return 0
-        val store = AndroidSyncRuntime.syncStore
         val seenKeys = HashSet<String>(activeIds.size)
         var duplicates = 0
         for (id in activeIds) {
-            val track = store.trackForPlayback(id)
+            val track = trackLookup(id)
             val key = if (track != null) trackDedupKey(track).ifEmpty { id } else id
             if (!seenKeys.add(key)) duplicates += 1
         }
@@ -353,13 +352,7 @@ internal class PlaybackController(
             cancelSleepTimer()
             return
         }
-        val totalMs = minutes.toLong() * 60_000L
-        val endElapsed = android.os.SystemClock.elapsedRealtime() + totalMs
-        PlaybackService.sleepTimerState.value = SleepTimerState(
-            mode = SleepTimerMode.Countdown(endElapsed, totalMs),
-            remainingMs = totalMs,
-        )
-        if (PlaybackService.isRunning) {
+        if (stateStore.isRunning) {
             startServiceSafe(
                 PlaybackService.intent(context, PlaybackService.ActionSetSleepTimer)
                     .putExtra(PlaybackService.SleepTimerMinutesExtra, minutes)
@@ -369,11 +362,7 @@ internal class PlaybackController(
     }
 
     fun setSleepTimerAfterCurrentTrack() {
-        PlaybackService.sleepTimerState.value = SleepTimerState(
-            mode = SleepTimerMode.AfterCurrentTrack,
-            remainingMs = 0L,
-        )
-        if (PlaybackService.isRunning) {
+        if (stateStore.isRunning) {
             startServiceSafe(
                 PlaybackService.intent(context, PlaybackService.ActionSetSleepTimer)
                     .putExtra(PlaybackService.SleepTimerAfterTrackExtra, true),
@@ -382,21 +371,19 @@ internal class PlaybackController(
     }
 
     fun cancelSleepTimer() {
-        PlaybackService.sleepTimerState.value = SleepTimerState()
-        if (PlaybackService.isRunning) {
+        if (stateStore.isRunning) {
             startServiceSafe(PlaybackService.intent(context, PlaybackService.ActionCancelSleepTimer))
+        } else {
+            stateStore.sleepTimerState.value = SleepTimerState()
         }
     }
 
     internal suspend fun resolve(trackId: String): PlaybackItem? = resolver.resolve(trackId)
 
-    private fun hasActiveTrack(): Boolean = when (PlaybackService.state.value) {
-        is PlaybackState.Playing, is PlaybackState.Paused, is PlaybackState.Preparing -> true
-        else -> false
-    }
+    private fun hasActiveTrack(): Boolean = stateStore.hasActiveTrack()
 
     private fun dispatchPlaybackStart(intent: Intent) {
-        if (PlaybackService.isRunning) {
+        if (stateStore.isRunning) {
             startServiceSafe(intent)
         } else {
             context.startForegroundService(intent)

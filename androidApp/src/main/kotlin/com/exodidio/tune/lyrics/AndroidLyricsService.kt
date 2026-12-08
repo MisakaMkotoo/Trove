@@ -22,6 +22,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.cancel
@@ -312,7 +313,12 @@ internal class AndroidLyricsService(
         if (source.startsWith(cacheDir.absolutePath)) File(source).delete()
     }
 
-    suspend fun fetch(trackId: String, settings: LyricsSettings) {
+    suspend fun fetch(trackId: String, settings: LyricsSettings) = withContext(Dispatchers.IO) {
+        fetchOnIo(trackId, settings)
+    }
+
+    /** 主体包含本地文件/MediaStore/SharedPreferences 同步读，只允许在 IO 线程执行。 */
+    private suspend fun fetchOnIo(trackId: String, settings: LyricsSettings) {
         val effectiveSettings = effectiveSettingsFor(trackId, settings)
         val track = library.trackForPlayback(trackId) ?: run {
             Log.w("TuneLyrics", "Cannot fetch lyrics: track $trackId is unavailable")
@@ -436,21 +442,67 @@ internal class AndroidLyricsService(
                 null
             }
         }
-        val audioPath = localPathOverride?.invoke(track) ?: resolveTrackFilePath(trackId, track)
-        return resolveLocalLrcContent(audioPath, track.artist, track.title, reader)
+        val rawPath = localPathOverride?.invoke(track) ?: track.audioPath?.trim()
+        if (!rawPath.isNullOrBlank() && !rawPath.startsWith("content://", ignoreCase = true)) {
+            return resolveLocalLrcContent(rawPath, track.artist, track.title, reader)
+        }
+        return readMediaStoreSiblingLrc(trackId, track, reader)
     }
 
-    private fun resolveTrackFilePath(trackId: String, track: LyricsTrack): String? {
-        track.audioPath?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
-            if (!raw.startsWith("content://", ignoreCase = true)) return raw
-        }
+    /**
+     * MediaStore 曲目没有可直接读取的真实路径（scoped storage 下 DATA 基本不可用）：
+     * API 29+ 用 RELATIVE_PATH + DISPLAY_NAME 在同目录找同名 .lrc；旧系统回退真实路径。
+     * 系统拒绝访问非媒体文件时返回 null，走在线源。
+     */
+    private fun readMediaStoreSiblingLrc(
+        trackId: String,
+        track: LyricsTrack,
+        reader: (String) -> String?,
+    ): String? {
         val mediaId = mediaIdForLocalTrackId(trackId) ?: return null
         val context = appContext ?: return null
+        val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, mediaId)
+        val scoped = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q
+        val projection = if (scoped) {
+            arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.RELATIVE_PATH)
+        } else {
+            arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATA)
+        }
+        val meta = try {
+            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                val nameIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val dirColumn = if (scoped) MediaStore.MediaColumns.RELATIVE_PATH else MediaStore.MediaColumns.DATA
+                val dirIndex = cursor.getColumnIndex(dirColumn)
+                val name = if (nameIndex >= 0) cursor.getString(nameIndex) else null
+                val dir = if (dirIndex >= 0) cursor.getString(dirIndex) else null
+                if (name.isNullOrBlank() || dir.isNullOrBlank()) null else name to dir
+            }
+        } catch (_: Exception) {
+            null
+        } ?: return null
+
+        val lrcName = siblingLrcDisplayName(meta.first) ?: return null
+        if (!scoped) {
+            val audioPath = File(File(meta.second).parentFile, meta.first).absolutePath
+            return resolveLocalLrcContent(audioPath, track.artist, track.title, reader)
+        }
         return try {
-            val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, mediaId)
-            context.contentResolver.query(uri, arrayOf(MediaStore.Audio.Media.DATA), null, null, null)?.use { cursor ->
-                val idx = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
-                if (idx >= 0 && cursor.moveToFirst()) cursor.getString(idx)?.takeIf { it.isNotBlank() } else null
+            val filesUri = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+            val selection = "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DISPLAY_NAME}=?"
+            context.contentResolver.query(
+                filesUri,
+                arrayOf(MediaStore.MediaColumns._ID),
+                selection,
+                arrayOf(meta.second, lrcName),
+                null,
+            )?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                val id = cursor.getLong(0)
+                context.contentResolver.openInputStream(ContentUris.withAppendedId(filesUri, id))
+                    ?.bufferedReader()
+                    ?.use { it.readText() }
+                    ?.takeIf { it.isNotBlank() }
             }
         } catch (_: Exception) {
             null
@@ -655,10 +707,7 @@ private val SyncedLrc = Regex("(?m)^\\[\\d{2}:\\d{2}\\.\\d+]")
 private val HtmlEntity = Regex("&(#(?:x[0-9a-fA-F]+|\\d+)|amp|apos|lt|gt|quot|nbsp);")
 private val ListSerializer =
     kotlinx.serialization.builtins.ListSerializer(LrclibCandidate.serializer())
-internal val ProviderJson = Json {
-    ignoreUnknownKeys = true
-    coerceInputValues = true
-}
+internal val ProviderJson = com.exodidio.tune.serialization.TuneJson.CoerceInput
 
 /** Matches desktop html.UnescapeString without treating LRC line breaks as HTML whitespace. */
 internal fun decodeLyricsHtml(content: String): String = HtmlEntity.replace(content) { match ->
@@ -708,3 +757,12 @@ private data class KugouCandidate(
 
 @Serializable
 private data class KugouDownload(val content: String = "")
+
+/** `Song.flac` → `Song.lrc`；没有扩展名或已是 .lrc 时返回 null。 */
+internal fun siblingLrcDisplayName(audioDisplayName: String): String? {
+    val name = audioDisplayName.trim()
+    val dot = name.lastIndexOf('.')
+    if (dot <= 0 || dot == name.lastIndex) return null
+    val base = name.substring(0, dot)
+    return if (name.substring(dot + 1).equals("lrc", ignoreCase = true)) null else "$base.lrc"
+}

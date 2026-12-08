@@ -164,11 +164,10 @@ internal fun duplicatesUiStateFor(
  * the playback queue snapshot is filtered in `AppDestinationContent`. Pure for
  * unit-testing that removed entries leave the visible track list.
  *
- * Deliberate limitation (rescan-resurrection): the set is in-memory only and is
- * NOT persisted. A library rescan/scan-replace rebuilds the store from disk and
- * the removed copies reappear (files were never deleted). Dismissed groups behave
- * the same way. This is by design — see the user-visible note
- * (`duplicates_rescan_note`) — not an accident.
+ * Keep-best removals are persisted by the host via `syncStore.setHiddenBatch`
+ * (and can be restored from Settings → Hidden tracks), while dismissed groups
+ * stay in-memory per visit. Physical device file deletions use
+ * `onTracksDeletedFromDevice` to purge deleted local entries from the store.
  */
 internal fun visibleTracksAfterRemoval(
     tracks: List<LibraryTrack>,
@@ -274,6 +273,7 @@ internal fun LibraryDuplicatesContent(
     onTrackArtistClick: (TrackContextArtist) -> Unit = {},
     onTrackContextBottomSheet: (TrackContextBottomSheetRequest) -> Unit = {},
     onTracksRemovedFromLibrary: (List<String>) -> Unit = {},
+    onTracksDeletedFromDevice: (List<String>) -> Unit = onTracksRemovedFromLibrary,
 ) {
     val colors = LocalTuneColors.current
     var hiddenTrackIds by remember { mutableStateOf(emptySet<String>()) }
@@ -284,7 +284,7 @@ internal fun LibraryDuplicatesContent(
     }
     val deleteFromDevice = rememberDeleteFilesFromDeviceLauncher { confirmedIds ->
         hiddenTrackIds = hiddenTrackIds + confirmedIds.toSet()
-        onTracksRemovedFromLibrary(confirmedIds)
+        onTracksDeletedFromDevice(confirmedIds)
     }
     var titleHeightPx by remember { mutableIntStateOf(0) }
     ReportLazyListHeaderScroll(

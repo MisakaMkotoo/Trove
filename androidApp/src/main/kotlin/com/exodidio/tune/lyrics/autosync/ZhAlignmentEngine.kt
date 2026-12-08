@@ -10,7 +10,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
-import java.util.Collections
 
 /**
  * Chinese `fa-zh` inference: raw PCM + text token count in, per-token times out.
@@ -34,13 +33,16 @@ internal class ZhAlignmentEngine private constructor(
             .order(ByteOrder.nativeOrder())
             .asFloatBuffer()
 
+    @Volatile
+    private var isClosed = false
+
     /**
      * @return one span per text token, or `null` when the model output cannot be
      *   turned into a usable timeline (the caller keeps line timing).
      */
     @Synchronized
     fun alignWindow(pcm: FloatArray, tokenIds: List<Int>): List<ZhCifPostprocess.TokenSpan>? {
-        if (tokenIds.isEmpty() || pcm.isEmpty()) return null
+        if (isClosed || tokenIds.isEmpty() || pcm.isEmpty()) return null
         if (scratch.capacity() < pcm.size) scratch = allocateFloats(pcm.size)
         scratch.clear()
         scratch.put(pcm)
@@ -48,20 +50,21 @@ internal class ZhAlignmentEngine private constructor(
         scratch.limit(pcm.size)
 
         val tokenNum = LongBuffer.wrap(longArrayOf(tokenIds.size.toLong() + 1L))
-        OnnxTensor.createTensor(
+        return OnnxTensor.createTensor(
             environment,
             scratch,
             longArrayOf(1, pcm.size.toLong()),
         ).use { audioTensor ->
             OnnxTensor.createTensor(environment, tokenNum, longArrayOf(1)).use { countTensor ->
+                if (isClosed) return@use null
                 val inputs = HashMap<String, OnnxTensor>(2)
                 inputs[manifest.inputName] = audioTensor
                 inputs[tokenNumName] = countTensor
                 session.run(inputs).use { result ->
-                    val alphas = readVector(result, "us_alphas") ?: return null
-                    val peaks = readVector(result, "us_peaks") ?: return null
+                    val alphas = readVector(result, "us_alphas") ?: return@use null
+                    val peaks = readVector(result, "us_peaks") ?: return@use null
                     val spans = ZhCifPostprocess.tokens(alphas, peaks, tokenIds.size)
-                    return spans.takeIf { it.isNotEmpty() }
+                    spans.takeIf { it.isNotEmpty() }
                 }
             }
         }
@@ -76,24 +79,27 @@ internal class ZhAlignmentEngine private constructor(
         return data
     }
 
+    @Synchronized
     override fun close() {
+        if (isClosed) return
+        isClosed = true
         runCatching { session.close() }
     }
 
     companion object {
         private const val TAG = "MeloXAutoSync"
+        private const val MAX_CACHED_ENGINES = 1
 
-        private val cache = HashMap<String, ZhAlignmentEngine>()
+        private val cache = object : LinkedHashMap<String, ZhAlignmentEngine>(2, 0.75f, true) {}
         private val lock = Any()
 
         fun forLanguage(context: Context, language: String): ZhAlignmentEngine? {
-            OnnxCtcEngine.releaseAll()
             val manifest = AutoSyncModelStore.manifest(context, language) ?: return null
             val tokenNumName = manifest.tokenCountName ?: return null
             if (manifest.tokens.isEmpty()) return null
             val path = AutoSyncModelStore.modelPath(context, language) ?: return null
             val key = "$language|$path|${File(path).lastModified()}"
-            synchronized(lock) { cache[key]?.let { return it } }
+            synchronized(lock) { cache[key]?.takeIf { !it.isClosed }?.let { return it } }
             val loadStarted = android.os.SystemClock.elapsedRealtime()
             return runCatching {
                 val environment = OrtEnvironment.getEnvironment()
@@ -107,28 +113,35 @@ internal class ZhAlignmentEngine private constructor(
                         environment = environment,
                     )
                 }
-                engine.also {
-                    synchronized(lock) {
-                        cache.entries.removeAll { (existingKey, existing) ->
-                            if (existingKey.startsWith("$language|")) {
-                                runCatching { existing.close() }
-                                true
-                            } else {
-                                false
-                            }
+                val evicted = ArrayList<ZhAlignmentEngine>()
+                synchronized(lock) {
+                    val iter = cache.entries.iterator()
+                    while (iter.hasNext()) {
+                        val entry = iter.next()
+                        if (entry.key.startsWith("$language|") || entry.value.isClosed) {
+                            evicted += entry.value
+                            iter.remove()
                         }
-                        cache[key] = engine
                     }
-                    Log.i(TAG, "model loaded language=zh loadMs=${android.os.SystemClock.elapsedRealtime() - loadStarted} rss=${rssBytes()}B")
+                    cache[key] = engine
+                    while (cache.size > MAX_CACHED_ENGINES) {
+                        val eldestKey = cache.keys.firstOrNull() ?: break
+                        cache.remove(eldestKey)?.let { if (it !== engine) evicted += it }
+                    }
                 }
+                evicted.forEach { runCatching { it.close() } }
+                Log.i(TAG, "model loaded language=zh loadMs=${android.os.SystemClock.elapsedRealtime() - loadStarted} rss=${rssBytes()}B")
+                engine
             }.onFailure { Log.w(TAG, "cannot open Chinese model", it) }.getOrNull()
         }
 
         fun releaseAll() {
+            val toClose: List<ZhAlignmentEngine>
             synchronized(lock) {
-                cache.values.forEach { runCatching { it.close() } }
+                toClose = cache.values.toList()
                 cache.clear()
             }
+            toClose.forEach { runCatching { it.close() } }
         }
 
         private fun rssBytes(): Long = runCatching {

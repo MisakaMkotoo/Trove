@@ -6,7 +6,7 @@
 <img src="https://img.shields.io/badge/license-GPLv3-orange" alt="License: GPL-3.0" />
 <img src="https://img.shields.io/badge/platform-Android%2012%2B-3DDC84?logo=android&logoColor=white" alt="Android 12+" />
 <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF" alt="Kotlin + Compose" />
-<img src="https://img.shields.io/badge/version-1.2.0--beta-blue" alt="Version 1.2.0-beta" />
+<img src="https://img.shields.io/badge/version-1.4.0--beta-blue" alt="Version 1.4.0-beta" />
 </p>
 
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a></p>
@@ -86,7 +86,7 @@
 
 ## Download
 
-Get the APK from [Releases](https://github.com/MisakaMkotoo/Trove/releases). Current version: **1.2.0-beta**.
+Get the APK from [Releases](https://github.com/MisakaMkotoo/Trove/releases). Current version: **1.4.0-beta**.
 APKs are split per ABI (`arm64-v8a` preferred, plus `armeabi-v7a` and `x86_64`).
 
 Requires **Android 12 (API 31) or newer** (`targetSdk = 36`). You will need to allow installs from this source once.

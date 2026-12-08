@@ -5,50 +5,45 @@ import android.net.Uri
 import androidx.annotation.StringRes
 import androidx.documentfile.provider.DocumentFile
 import com.exodidio.tune.R
+import com.exodidio.tune.player.NeteaseAudioLevel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * 网易云下载音质档位（对齐 MeloX MusicQuality 的 7 个音质选项）。
+ * 网易云下载音质档位（与在线流播共用 [NeteaseAudioLevel] 的 7 档定义与回退链）。
  */
 enum class DownloadQuality(
-    val apiLevel: String,
+    val level: NeteaseAudioLevel,
     @StringRes val labelRes: Int,
 ) {
-    Standard("standard", R.string.download_quality_standard),
-    High("exhigh", R.string.download_quality_exhigh),
-    Lossless("lossless", R.string.download_quality_lossless),
-    HiResolution("hires", R.string.download_quality_hires),
-    HighDefinitionSurround("jyeffect", R.string.download_quality_jyeffect),
-    ImmersiveSurround("sky", R.string.download_quality_sky),
-    UltraClearMaster("jymaster", R.string.download_quality_jymaster);
+    Standard(NeteaseAudioLevel.Standard, R.string.download_quality_standard),
+    High(NeteaseAudioLevel.High, R.string.download_quality_exhigh),
+    Lossless(NeteaseAudioLevel.Lossless, R.string.download_quality_lossless),
+    HiResolution(NeteaseAudioLevel.HiResolution, R.string.download_quality_hires),
+    HighDefinitionSurround(NeteaseAudioLevel.HighDefinitionSurround, R.string.download_quality_jyeffect),
+    ImmersiveSurround(NeteaseAudioLevel.ImmersiveSurround, R.string.download_quality_sky),
+    UltraClearMaster(NeteaseAudioLevel.UltraClearMaster, R.string.download_quality_jymaster);
+
+    val apiLevel: String
+        get() = level.apiLevel
 
     val requiresImmersiveType: Boolean
-        get() = this == ImmersiveSurround
+        get() = level.immerseType != null
 
     val downloadFallbacks: List<DownloadQuality>
-        get() = when (this) {
-            Standard -> listOf(Standard)
-            High -> listOf(High, Standard)
-            Lossless -> listOf(Lossless, High, Standard)
-            HiResolution -> listOf(HiResolution, Lossless, High, Standard)
-            HighDefinitionSurround -> listOf(HighDefinitionSurround, Lossless, High, Standard)
-            ImmersiveSurround -> listOf(
-                ImmersiveSurround,
-                HighDefinitionSurround,
-                Lossless,
-                High,
-                Standard,
-            )
-            UltraClearMaster -> listOf(UltraClearMaster, HiResolution, Lossless, High, Standard)
-        }
+        get() = level.fallbackLevels.map(::fromLevel)
 
     companion object {
+        fun fromLevel(level: NeteaseAudioLevel): DownloadQuality =
+            entries.firstOrNull { it.level == level } ?: Standard
+
         fun fromApiLevel(level: String?): DownloadQuality =
-            entries.firstOrNull { it.apiLevel.equals(level, ignoreCase = true) } ?: Standard
+            fromLevel(NeteaseAudioLevel.fromApiLevel(level))
     }
 }
 
@@ -64,22 +59,40 @@ data class DownloadSettingsSnapshot(
  * - 切换保存位置仅作用于后续新下载的歌曲；已下载曲目的 `audioPath` 保持原样不变，不会失效。
  */
 internal object DownloadPreferences {
-    private const val PREFS_NAME = "download_preferences"
-    private const val KEY_QUALITY = "download_quality"
-    private const val KEY_USE_PRIVATE = "download_use_private_folder"
-    private const val KEY_CUSTOM_FOLDER_URI = "download_custom_folder_uri"
+    internal const val PREFS_NAME = "download_preferences"
+    internal const val KEY_QUALITY = "download_quality"
+    internal const val KEY_USE_PRIVATE = "download_use_private_folder"
+    internal const val KEY_CUSTOM_FOLDER_URI = "download_custom_folder_uri"
 
     private val _snapshot = MutableStateFlow(DownloadSettingsSnapshot())
     val snapshotFlow: StateFlow<DownloadSettingsSnapshot> = _snapshot.asStateFlow()
 
+    private val prefsMutex = Mutex()
+
     @Volatile
     private var loadedFromDisk = false
 
+    val isLoaded: Boolean
+        get() = loadedFromDisk
+
+    internal fun resetForTesting() {
+        loadedFromDisk = false
+        _snapshot.value = DownloadSettingsSnapshot()
+    }
+
+    suspend fun awaitLoaded(context: Context): DownloadSettingsSnapshot =
+        if (loadedFromDisk) _snapshot.value else refreshAsync(context)
+
     suspend fun refreshAsync(context: Context): DownloadSettingsSnapshot =
-        withContext(Dispatchers.IO) { readSnapshotBlocking(context) }
+        prefsMutex.withLock {
+            withContext(Dispatchers.IO) { readSnapshotLocked(context) }
+        }
 
     /** 仅应在 Dispatchers.IO / 工作线程中调用，避免主线程触发 SharedPreferences 磁盘加载。 */
-    fun readSnapshotBlocking(context: Context): DownloadSettingsSnapshot {
+    fun readSnapshotBlocking(context: Context): DownloadSettingsSnapshot =
+        readSnapshotLocked(context)
+
+    private fun readSnapshotLocked(context: Context): DownloadSettingsSnapshot {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val snapshot = DownloadSettingsSnapshot(
             quality = DownloadQuality.fromApiLevel(prefs.getString(KEY_QUALITY, DownloadQuality.Standard.apiLevel)),
@@ -92,48 +105,45 @@ internal object DownloadPreferences {
     }
 
     suspend fun setDownloadQuality(context: Context, quality: DownloadQuality) {
-        val current = withContext(Dispatchers.IO) {
-            if (!loadedFromDisk) readSnapshotBlocking(context) else _snapshot.value
-        }
-        val next = current.copy(quality = quality)
-        _snapshot.value = next
-        withContext(Dispatchers.IO) {
-            context.applicationContext
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_QUALITY, quality.apiLevel)
-                .apply()
+        prefsMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val current = if (!loadedFromDisk) readSnapshotLocked(context) else _snapshot.value
+                _snapshot.value = current.copy(quality = quality)
+                context.applicationContext
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_QUALITY, quality.apiLevel)
+                    .apply()
+            }
         }
     }
 
     suspend fun setUsePrivateFolder(context: Context, usePrivate: Boolean) {
-        val current = withContext(Dispatchers.IO) {
-            if (!loadedFromDisk) readSnapshotBlocking(context) else _snapshot.value
-        }
-        val next = current.copy(usePrivateFolder = usePrivate)
-        _snapshot.value = next
-        withContext(Dispatchers.IO) {
-            context.applicationContext
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putBoolean(KEY_USE_PRIVATE, usePrivate)
-                .apply()
+        prefsMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val current = if (!loadedFromDisk) readSnapshotLocked(context) else _snapshot.value
+                _snapshot.value = current.copy(usePrivateFolder = usePrivate)
+                context.applicationContext
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_USE_PRIVATE, usePrivate)
+                    .apply()
+            }
         }
     }
 
     suspend fun setCustomFolderUri(context: Context, uriString: String?) {
         val normalized = uriString?.takeIf { it.isNotBlank() }
-        val current = withContext(Dispatchers.IO) {
-            if (!loadedFromDisk) readSnapshotBlocking(context) else _snapshot.value
-        }
-        val next = current.copy(customFolderUri = normalized)
-        _snapshot.value = next
-        withContext(Dispatchers.IO) {
-            context.applicationContext
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(KEY_CUSTOM_FOLDER_URI, normalized)
-                .apply()
+        prefsMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val current = if (!loadedFromDisk) readSnapshotLocked(context) else _snapshot.value
+                _snapshot.value = current.copy(customFolderUri = normalized)
+                context.applicationContext
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_CUSTOM_FOLDER_URI, normalized)
+                    .apply()
+            }
         }
     }
 

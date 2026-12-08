@@ -220,24 +220,24 @@ internal class MorphSmoothCornerShape(
         val ry = span.coerceIn(0f, rectH * 0.5f)
 
         val path = Path()
-        fun corner(cx: Float, cy: Float, dirX: Float, dirY: Float, tFrom: Double, tTo: Double) {
+        fun corner(cx: Float, cy: Float, dirX: Float, dirY: Float, reverse: Boolean) {
             for (i in 0..Steps) {
-                val t = tFrom + (tTo - tFrom) * i / Steps
-                val cxv = cos(t).toFloat().coerceAtLeast(0f).pow(e)
-                val cyv = sin(t).toFloat().coerceAtLeast(0f).pow(e)
+                val idx = if (reverse) Steps - i else i
+                val cxv = CosTable[idx].pow(e)
+                val cyv = SinTable[idx].pow(e)
                 path.lineTo(cx + dirX * rx * cxv, cy + dirY * ry * cyv)
             }
         }
 
         path.moveTo(clampedLeft + rx, clampedTop)
         path.lineTo(clampedRight - rx, clampedTop)
-        corner(clampedRight - rx, clampedTop + ry, dirX = 1f, dirY = -1f, tFrom = Math.PI / 2, tTo = 0.0)
+        corner(clampedRight - rx, clampedTop + ry, dirX = 1f, dirY = -1f, reverse = true)
         path.lineTo(clampedRight, clampedBottom - ry)
-        corner(clampedRight - rx, clampedBottom - ry, dirX = 1f, dirY = 1f, tFrom = 0.0, tTo = Math.PI / 2)
+        corner(clampedRight - rx, clampedBottom - ry, dirX = 1f, dirY = 1f, reverse = false)
         path.lineTo(clampedLeft + rx, clampedBottom)
-        corner(clampedLeft + rx, clampedBottom - ry, dirX = -1f, dirY = 1f, tFrom = Math.PI / 2, tTo = 0.0)
+        corner(clampedLeft + rx, clampedBottom - ry, dirX = -1f, dirY = 1f, reverse = true)
         path.lineTo(clampedLeft, clampedTop + ry)
-        corner(clampedLeft + rx, clampedTop + ry, dirX = -1f, dirY = -1f, tFrom = 0.0, tTo = Math.PI / 2)
+        corner(clampedLeft + rx, clampedTop + ry, dirX = -1f, dirY = -1f, reverse = false)
         path.close()
         return Outline.Generic(path)
     }
@@ -262,6 +262,12 @@ internal class MorphSmoothCornerShape(
     private companion object {
         const val Steps = 16
         const val SaturationTolerancePx = 0.5f
+        val CosTable = FloatArray(Steps + 1) { i ->
+            cos((Math.PI / 2.0) * i / Steps).toFloat().coerceAtLeast(0f)
+        }
+        val SinTable = FloatArray(Steps + 1) { i ->
+            sin((Math.PI / 2.0) * i / Steps).toFloat().coerceAtLeast(0f)
+        }
     }
 }
 

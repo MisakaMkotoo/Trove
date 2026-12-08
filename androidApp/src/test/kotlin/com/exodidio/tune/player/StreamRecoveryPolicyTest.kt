@@ -766,6 +766,53 @@ class StreamRecoveryPolicyTest {
         assertEquals(t0 + 10_000L, a2.sinceElapsedMs)
         assertFalse(shouldRecoverStalledBuffering(a2, t0 + 14_000L, hasUpstreamError = false, wasIncomplete = false))
     }
+
+    @Test
+    fun `stream cache lease controller defers resize until last active byte source closes`() {
+        val controller = com.exodidio.tune.netease.StreamCacheLeaseController()
+        assertTrue(controller.requestResize(400))
+        assertEquals(0, controller.activeCount)
+
+        val token1 = controller.acquire { "lease-1" }
+        val token2 = controller.acquire { "lease-2" }
+        assertEquals("lease-1", token1)
+        assertEquals("lease-2", token2)
+        assertEquals(2, controller.activeCount)
+
+        assertFalse(controller.requestResize(512))
+        assertEquals(512, controller.pendingLimitMb)
+        assertEquals(null, controller.consumePendingIfIdle())
+
+        assertEquals(null, controller.release())
+        assertEquals(1, controller.activeCount)
+        assertEquals(512, controller.pendingLimitMb)
+
+        assertEquals(512, controller.release())
+        assertEquals(0, controller.activeCount)
+        assertEquals(null, controller.pendingLimitMb)
+
+        // Failed acquisition must roll back lease count cleanly.
+        runCatching { controller.acquire<Unit> { error("boom") } }
+        assertEquals(0, controller.activeCount)
+    }
+
+    @Test
+    fun `byte source close is idempotent and releases lease once`() {
+        var closedCount = 0
+        val source = NeteaseStreamByteSource(
+            songId = 77L,
+            allowCache = false,
+            initialUpstream = "https://example.com/a.mp3",
+            knownExpectedBytes = 128L,
+            knownTotalBytes = 128L,
+            upstreamRefresher = null,
+            chunkSourceFactory = { _, _ -> FakeChunkSource(ByteArray(128)) },
+            onClosed = { closedCount += 1 },
+        )
+        source.close()
+        source.close()
+        assertEquals(1, closedCount)
+    }
 }
 
 private data class OpenRecord(

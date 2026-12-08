@@ -19,8 +19,8 @@ import android.view.View
 import android.widget.RemoteViews
 import com.exodidio.tune.MainActivity
 import com.exodidio.tune.R
+import com.exodidio.tune.TuneAppContainer
 import com.exodidio.tune.netease.NeteaseRepository
-import com.exodidio.tune.sync.AndroidSyncRuntime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -83,7 +83,8 @@ class TuneAppWidgetProvider : AppWidgetProvider() {
         appWidgetIds: IntArray,
     ) {
         val pendingResult = goAsync()
-        AndroidSyncRuntime.backgroundScope.launch {
+        val container = TuneAppContainer.from(context)
+        container.appScope.launch {
             try {
                 pushUpdate(context.applicationContext, appWidgetIds)
             } finally {
@@ -97,7 +98,8 @@ class TuneAppWidgetProvider : AppWidgetProvider() {
         if (intent.action == ACTION_TOGGLE_LIKE) {
             val pendingResult = goAsync()
             val app = context.applicationContext
-            AndroidSyncRuntime.backgroundScope.launch {
+            val container = TuneAppContainer.from(app)
+            container.appScope.launch {
                 try {
                     withTimeoutOrNull(10_000L) {
                         toggleCurrentTrackFavorite(app)
@@ -111,16 +113,16 @@ class TuneAppWidgetProvider : AppWidgetProvider() {
     }
 
     private suspend fun toggleCurrentTrackFavorite(app: Context) {
-        AndroidSyncRuntime.initialize(app)
+        val container = TuneAppContainer.from(app)
         NeteaseRepository.initialize(app)
-        runCatching { AndroidSyncRuntime.syncStore.awaitLoaded() }
-        val item = when (val current = PlaybackService.state.value) {
+        runCatching { container.syncStore.awaitLoaded() }
+        val item = when (val current = container.playbackStateStore.state.value) {
             is PlaybackState.Playing -> current.item
             is PlaybackState.Paused -> current.item
             is PlaybackState.Preparing -> current.item
             else -> null
         } ?: return
-        val store = AndroidSyncRuntime.syncStore
+        val store = container.syncStore
         val track = store.tracks.value.firstOrNull { it.id == item.trackId }
             ?: store.playbackOnlyTracksFlow.value.firstOrNull { it.id == item.trackId }
             ?: store.restoredQueueTracksFlow.value[item.trackId]
@@ -148,14 +150,15 @@ class TuneAppWidgetProvider : AppWidgetProvider() {
             )
             if (ids.isEmpty()) return
 
-            val snapshot = PlaybackService.state.value
+            val container = TuneAppContainer.from(app)
+            val snapshot = container.playbackStateStore.state.value
             val meta = formatWidgetMetadata(
                 state = snapshot,
                 defaultTitle = app.getString(R.string.app_name),
                 defaultSubtitle = app.getString(R.string.widget_idle_subtitle),
                 unknownArtistLabel = app.getString(R.string.common_unknown_artist),
             )
-            val isLiked = resolveCurrentLiked(app, meta.trackId)
+            val isLiked = resolveCurrentLiked(container, meta.trackId)
             val artworkBitmap = withContext(Dispatchers.IO) {
                 loadRoundedArtwork(meta.artworkPath)
             }
@@ -164,13 +167,12 @@ class TuneAppWidgetProvider : AppWidgetProvider() {
             manager.updateAppWidget(ids, views)
         }
 
-        private fun resolveCurrentLiked(app: Context, trackId: String?): Boolean {
+        private fun resolveCurrentLiked(container: TuneAppContainer, trackId: String?): Boolean {
             if (trackId.isNullOrBlank()) return false
             val songId = NeteaseRepository.songIdForTrack(trackId)
             val neteaseLiked = songId != null && songId in NeteaseRepository.likedSongIds.value
             val localLiked = runCatching {
-                AndroidSyncRuntime.initialize(app)
-                val store = AndroidSyncRuntime.syncStore
+                val store = container.syncStore
                 store.favoriteOverrides.value[trackId] ?: (trackId in store.favoriteIds.value)
             }.getOrDefault(false)
             return localLiked || neteaseLiked

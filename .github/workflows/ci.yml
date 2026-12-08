@@ -63,22 +63,22 @@ jobs:
       - name: Unit tests
         run: ./gradlew :sharedLogic:testAndroidHostTest --no-daemon
       - name: Android unit tests
-        run: ./gradlew :androidApp:testDevDebugUnitTest --no-daemon
+        run: ./gradlew :androidApp:testProdDebugUnitTest --no-daemon
       - name: Assemble debug
-        run: ./gradlew :androidApp:assembleDevDebug --no-daemon
+        run: ./gradlew :androidApp:assembleProdDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: trove-debug-apk
-          path: androidApp/build/outputs/apk/dev/debug/*.apk
-      - name: Branding gate
+          path: androidApp/build/outputs/apk/prod/debug/*.apk
+      - name: Branding & flavor gate
         run: |
-          if grep -rniE 'airmedy|misa198' --exclude-dir=.git --exclude-dir=.github --exclude-dir=.superpowers --exclude-dir=docs --exclude-dir=build --exclude-dir=.gradle --exclude=NOTICE --exclude=README.md . ; then echo "STALE BRANDING"; exit 1; fi
+          if grep -rniE 'airmedy|misa198|com\.exodidio\.tune\.(dev|beta)|assembleDev|assembleBeta|testDev|testBeta' --exclude-dir=.git --exclude-dir=.github --exclude-dir=.qoder --exclude-dir=.superpowers --exclude-dir=docs --exclude-dir=memos --exclude-dir=reports --exclude-dir=build --exclude-dir=.gradle --exclude=NOTICE --exclude=README.md --exclude=README.zh-CN.md --exclude=AGENTS.md . ; then echo "STALE BRANDING OR DISABLED FLAVOR"; exit 1; fi
       - name: Snapshot debug APK
         if: success()
         run: |
           set -x
           mkdir -p build-artifacts
-          cp androidApp/build/outputs/apk/dev/debug/*.apk build-artifacts/trove-debug.apk
+          cp androidApp/build/outputs/apk/prod/debug/*.apk build-artifacts/trove-debug.apk
           git config user.email "trove-ci@users.noreply.github.com"
           git config user.name "trove-ci"
           git add -f build-artifacts/trove-debug.apk

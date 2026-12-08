@@ -154,11 +154,16 @@ dependencies {
     androidTestImplementation(libs.compose.uiTestJunit4)
     debugImplementation(libs.compose.uiTooling)
     debugImplementation(libs.compose.uiTestManifest)
+
+    constraints {
+        implementation("androidx.concurrent:concurrent-futures:1.2.0") {
+            because("androidx.test.ext:junit:1.3.0 requires 1.2.0 while profileinstaller:1.4.1 pulls 1.1.0")
+        }
+    }
 }
 
-val appVersionCode = 11
-val appVersionName = "1.3.0-beta"
-val betaVersionCode = 8
+val appVersionCode = 12
+val appVersionName = "1.4.0-beta"
 val buildingRelease = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
 val releaseAbiSplitsRequested = gradle.startParameter.projectProperties["enableReleaseAbiSplits"] != "false"
 val enableAbiSplits = buildingRelease && releaseAbiSplitsRequested
@@ -188,19 +193,9 @@ android {
     }
     flavorDimensions += "environment"
     productFlavors {
-        create("dev") {
-            dimension = "environment"
-            applicationId = "com.exodidio.tune.dev"
-        }
         create("prod") {
             dimension = "environment"
             applicationId = "com.mashiro.favmusic"
-        }
-        create("beta") {
-            dimension = "environment"
-            applicationId = "com.exodidio.tune.beta"
-            versionCode = betaVersionCode
-            versionName = appVersionName
         }
     }
     splits {
@@ -281,17 +276,9 @@ androidComponents {
                 "arm64-v8a" -> 3
                 else -> error("unknown ABI \"$abi\"")
             }
-            val baseVersionCode = when (variant.flavorName) {
-                "beta" -> betaVersionCode
-                else -> appVersionCode
-            }
-            output.versionCode.set(baseVersionCode * 1000 + offset)
+            output.versionCode.set(appVersionCode * 1000 + offset)
             val suffix = if (abi != null) "_$abi" else ""
-            val flavorSuffix = when (variant.flavorName) {
-                "beta" -> "-beta"
-                else -> ""
-            }
-            output.outputFileName.set("FavFoldMusic-v$appVersionName$flavorSuffix$suffix.apk")
+            output.outputFileName.set("FavFoldMusic-v$appVersionName$suffix.apk")
         }
     }
 }

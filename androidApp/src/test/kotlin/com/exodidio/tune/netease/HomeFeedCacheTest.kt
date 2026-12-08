@@ -40,12 +40,15 @@ class HomeFeedCacheTest {
     fun `owner key separates accounts and guests`() {
         val guest = HomeFeedCache.ownerKey(null)
         val guestBlank = HomeFeedCache.ownerKey("")
-        val a = HomeFeedCache.ownerKey("MUSIC_U=aaa")
-        val b = HomeFeedCache.ownerKey("MUSIC_U=bbb")
+        val a = HomeFeedCache.ownerKey("1001")
+        val b = HomeFeedCache.ownerKey("1002")
         assertEquals(guest, guestBlank)
         assertTrue(guest != a)
         assertTrue(a != b)
         assertEquals(64, a.length)
+        // 同一账号稳定不变（cookie 轮换不再生成新 key）。
+        assertEquals(a, HomeFeedCache.ownerKey("1001"))
+        assertTrue(a != NeteaseCacheIdentity.legacyOwnerKey("MUSIC_U=aaa"))
     }
 
     @Test

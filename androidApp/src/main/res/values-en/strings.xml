@@ -376,7 +376,7 @@
     <string name="duplicates_keep_best">Keep best</string>
     <string name="duplicates_dismiss">Dismiss</string>
     <string name="duplicates_kept_badge">Kept</string>
-    <string name="duplicates_rescan_note">Kept-best removals and dismissed groups only hide entries here — files stay on the device, and a library rescan brings hidden copies back.</string>
+    <string name="duplicates_rescan_note">Kept-best hides lower-quality copies without deleting files (restore them in Settings → Hidden tracks). Dismissed groups reappear next time you open this page.</string>
     <string name="track_context_delete_from_device">Delete files from device</string>
     <string name="player_library">Library</string>
     <string name="player_netease_like">Like on NetEase</string>

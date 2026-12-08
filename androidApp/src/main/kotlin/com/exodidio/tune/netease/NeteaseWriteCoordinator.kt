@@ -11,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,7 +26,7 @@ import kotlinx.coroutines.withContext
 /**
  * 网易云喜欢/红心写操作状态机（可独立单测）：
  * - 按账号修订号隔离会话（登出/切号后丢弃在途结果）。
- * - 按 songId 加非阻塞协程互斥锁串行化同一首歌的喜欢切换。
+ * - 按 songId 串行发送喜欢切换；网络在锁外执行，发送期间的新目标合并为下一次请求。
  * - 乐观更新 + 失败精确回滚 + 取消后后台对账，避免并发刷新覆盖新状态。
  */
 internal class NeteaseLikeStateMachine(
@@ -41,6 +42,7 @@ internal class NeteaseLikeStateMachine(
     private val onSessionExpired: () -> Unit = {},
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val ttlMs: Long = NeteaseRepository.DISCOVER_TTL_MS,
+    private val scopeProvider: () -> CoroutineScope = { scope },
 ) {
     private val _likedSongIds = MutableStateFlow<Set<Long>>(emptySet())
     val likedSongIds: StateFlow<Set<Long>> = _likedSongIds.asStateFlow()
@@ -50,7 +52,7 @@ internal class NeteaseLikeStateMachine(
 
     private val accountRevision = AtomicLong(0L)
     private val mutationVersion = AtomicLong(0L)
-    private val songLocks = ConcurrentHashMap<Long, Mutex>()
+    private val likeSenders = ConcurrentHashMap<Long, LikeSender>()
     private val inFlightTargets = ConcurrentHashMap<Long, Boolean>()
     // 记录每次变更时的版本与目标态，防止并发的 likelist 刷新用旧服务端快照覆盖刚完成的本地变更。
     private val latestSongMutations = ConcurrentHashMap<Long, Pair<Long, Boolean>>()
@@ -58,6 +60,19 @@ internal class NeteaseLikeStateMachine(
     private var refreshJob: Job? = null
     @Volatile
     private var loadedAtMs = 0L
+
+    /**
+     * 同一首歌的发送器：网络请求在互斥锁外串行执行。
+     * 发送期间的新点击只更新 [pending]（最终目标），不再排队等上一次网络。
+     */
+    private class LikeSender {
+        val mutex = Mutex()
+        var running = false
+        var pending: Boolean? = null
+        var latestTrack: LibraryTrack? = null
+        var wasLiked = false
+        var expectedRevision = 0L
+    }
 
     fun currentRevision(): Long = accountRevision.get()
 
@@ -117,7 +132,7 @@ internal class NeteaseLikeStateMachine(
             if (existing?.isActive == true) return existing
             if (_likeListLoaded.value && clockMs() - loadedAtMs < ttlMs) return null
         }
-        return scope.launch {
+        return scopeProvider().launch {
             refreshLikedIdsSuspend(force)
         }
     }
@@ -137,7 +152,7 @@ internal class NeteaseLikeStateMachine(
                 active?.cancel()
             }
             val expectedRevision = accountRevision.get()
-            val launched = scope.launch {
+            val launched = scopeProvider().launch {
                 val uid = resolveUid()?.takeIf(String::isNotBlank) ?: return@launch
                 val versionBefore = mutationVersion.get()
                 val fetched = fetchLikeList(uid).getOrElse { err ->
@@ -167,63 +182,136 @@ internal class NeteaseLikeStateMachine(
         if (!hasSession()) {
             return Result.failure(NeteaseWriteException.LoginRequired("请先登录网易云账号"))
         }
-        val lock = songLocks.computeIfAbsent(songId) { Mutex() }
-        return lock.withLock {
+        val sender = likeSenders.computeIfAbsent(songId) { LikeSender() }
+        val shouldSend = sender.mutex.withLock {
             if (!hasSession()) {
-                return@withLock Result.failure(NeteaseWriteException.LoginRequired("请先登录网易云账号"))
+                return Result.failure(NeteaseWriteException.LoginRequired("请先登录网易云账号"))
             }
-            val expectedRevision = accountRevision.get()
             val wasLiked = songId in _likedSongIds.value
             val optimisticVersion = mutationVersion.incrementAndGet()
             inFlightTargets[songId] = liked
             latestSongMutations[songId] = optimisticVersion to liked
             _likedSongIds.update { current -> if (liked) current + songId else current - songId }
-            onOptimisticPlaylistDelta(songId, liked, track)
+            sender.latestTrack = track ?: sender.latestTrack
+            if (sender.running) {
+                // 已有发送循环在跑：只登记最终目标，乐观结果立即返回。
+                sender.pending = liked
+                false
+            } else {
+                sender.running = true
+                sender.pending = null
+                sender.wasLiked = wasLiked
+                sender.expectedRevision = accountRevision.get()
+                true
+            }
+        }
+        onOptimisticPlaylistDelta(songId, liked, track)
+        if (!shouldSend) return Result.success(Unit)
+        return sendTrackLiked(sender, songId, liked)
+    }
 
+    /** 发送循环：网络在锁外执行；每轮结束后若目标已变，则继续发送最终目标。 */
+    private suspend fun sendTrackLiked(
+        sender: LikeSender,
+        songId: Long,
+        initialTarget: Boolean,
+    ): Result<Unit> {
+        var target = initialTarget
+        while (true) {
             val result = try {
-                apiLikeTrack(songId, liked)
+                apiLikeTrack(songId, target)
             } catch (cancelled: CancellationException) {
-                inFlightTargets.remove(songId)
-                // 请求可能已在服务端生效：后台发起强制对账，再向上传播取消。
-                scope.launch {
-                    withContext(NonCancellable) {
-                        if (accountRevision.get() == expectedRevision && hasSession()) {
-                            runCatching { refreshLikedIdsSuspend(force = true) }
-                        }
-                    }
-                }
+                resetLikeSender(sender, songId, reconcile = true)
                 throw cancelled
             }
-            inFlightTargets.remove(songId)
-
-            if (accountRevision.get() != expectedRevision) {
-                return@withLock Result.failure(IllegalStateException("账号会话已切换"))
-            }
-
-            result.fold(
-                onSuccess = {
-                    val committedVersion = mutationVersion.incrementAndGet()
-                    latestSongMutations[songId] = committedVersion to liked
-                    val snapshot = _likedSongIds.value
-                    withContext(NonCancellable) {
-                        persistLikedIds(snapshot)
-                        onCommittedPlaylistDelta(songId, liked, track)
-                    }
-                    Result.success(Unit)
-                },
-                onFailure = { err ->
-                    if (accountRevision.get() == expectedRevision) {
+            val succeeded = result.isSuccess
+            var nextTarget: Boolean? = null
+            var committedTarget: Boolean? = null
+            var rolledBack = false
+            var sessionSwitched = false
+            var snapshot: Set<Long>? = null
+            var commitTrack: LibraryTrack? = null
+            sender.mutex.withLock {
+                if (accountRevision.get() != sender.expectedRevision) {
+                    sender.running = false
+                    sender.pending = null
+                    inFlightTargets.remove(songId)
+                    sessionSwitched = true
+                    return@withLock
+                }
+                commitTrack = sender.latestTrack
+                result.fold(
+                    onSuccess = {
+                        val committedVersion = mutationVersion.incrementAndGet()
+                        latestSongMutations[songId] = committedVersion to target
+                        committedTarget = target
+                        snapshot = _likedSongIds.value
+                    },
+                    onFailure = {
                         val rollbackVersion = mutationVersion.incrementAndGet()
-                        latestSongMutations[songId] = rollbackVersion to wasLiked
-                        _likedSongIds.update { current -> if (wasLiked) current + songId else current - songId }
-                        onRollbackPlaylistDelta(songId, wasLiked, track)
+                        latestSongMutations[songId] = rollbackVersion to sender.wasLiked
+                        _likedSongIds.update { current ->
+                            if (sender.wasLiked) current + songId else current - songId
+                        }
+                        rolledBack = true
+                    },
+                )
+                val pending = sender.pending
+                if (pending != null) {
+                    sender.pending = null
+                    // 发送成功且期间又点了同一个目标：状态已一致，不再多发一次。
+                    if (succeeded && pending == target) {
+                        sender.running = false
+                        inFlightTargets.remove(songId)
+                    } else {
+                        inFlightTargets[songId] = pending
+                        nextTarget = pending
                     }
-                    if (err is NeteaseWriteException.LoginRequired) {
-                        onSessionExpired()
+                } else {
+                    sender.running = false
+                    inFlightTargets.remove(songId)
+                }
+            }
+            if (sessionSwitched) {
+                return Result.failure(IllegalStateException("账号会话已切换"))
+            }
+            // 持久化与提交回调放到锁外执行，磁盘写切到 IO，避免阻塞调用方线程。
+            snapshot?.let { ids ->
+                withContext(NonCancellable) {
+                    withContext(Dispatchers.IO) { persistLikedIds(ids) }
+                }
+            }
+            committedTarget?.let { committed ->
+                withContext(NonCancellable) { onCommittedPlaylistDelta(songId, committed, commitTrack) }
+            }
+            if (rolledBack) onRollbackPlaylistDelta(songId, sender.wasLiked, commitTrack)
+            if (!succeeded) {
+                val err = result.exceptionOrNull()!!
+                if (err is NeteaseWriteException.LoginRequired) onSessionExpired()
+                val queued = nextTarget ?: return Result.failure(err)
+                target = queued
+                continue
+            }
+            target = nextTarget ?: return Result.success(Unit)
+        }
+    }
+
+    private suspend fun resetLikeSender(sender: LikeSender, songId: Long, reconcile: Boolean) {
+        val revision = sender.mutex.withLock {
+            sender.running = false
+            sender.pending = null
+            inFlightTargets.remove(songId)
+            sender.expectedRevision
+        }
+        if (reconcile) {
+            // 请求可能已在服务端生效：后台发起强制对账，再向上传播取消。
+            scope.launch {
+                withContext(NonCancellable) {
+                    if (accountRevision.get() == revision && hasSession()) {
+                        runCatching { refreshLikedIdsSuspend(force = true) }
                     }
-                    Result.failure(err)
-                },
-            )
+                }
+            }
         }
     }
 
@@ -559,6 +647,7 @@ internal object NeteaseWriteCoordinator {
     private val likeMachine = NeteaseLikeStateMachine(
         scope = NeteaseRepository.ioScope,
         hasSession = { !NeteaseRepository.cookie().isNullOrBlank() },
+        scopeProvider = { NeteaseRepository.ioScope },
         resolveUid = {
             val cachedUid = NeteaseRepository.accountInfo.value?.uid?.takeIf(String::isNotBlank)
             if (cachedUid != null) {

@@ -201,6 +201,36 @@ class NeteaseNewFeaturesTest {
     }
 
     @Test
+    fun parseHeartbeatEntriesHonorsRequestedCount() {
+        val root = buildJsonObject {
+            put("code", 200)
+            put(
+                "data",
+                buildJsonArray {
+                    (1L..5L).forEach { id ->
+                        add(
+                            buildJsonObject {
+                                put(
+                                    "song",
+                                    buildJsonObject {
+                                        put("id", id)
+                                        put("name", "Song $id")
+                                        put("ar", buildJsonArray { add(buildJsonObject { put("name", "Artist") }) })
+                                        put("al", buildJsonObject { put("name", "Album") })
+                                    },
+                                )
+                            },
+                        )
+                    }
+                },
+            )
+        }
+        // 接口 count=10 时不能只保留 3 条。
+        assertEquals(4, parseHeartbeatEntries(root, seedSongId = 999L, count = 4).size)
+        assertEquals(5, parseHeartbeatEntries(root, seedSongId = 999L, count = 10).size)
+    }
+
+    @Test
     fun parseNewAlbumsAndTopArtistsPages() {
         val albumRoot = buildJsonObject {
             put("code", 200)
@@ -227,9 +257,11 @@ class NeteaseNewFeaturesTest {
                 },
             )
         }
-        val albumsPage = NeteaseClient.parseNewAlbumsPage(albumRoot, offset = 0)
+        // 接口不返回 total：满页才有下一页，不满页即到底。
+        val albumsPage = NeteaseClient.parseNewAlbumsPage(albumRoot, offset = 0, limit = 1)
         assertTrue(albumsPage.hasMore)
-        assertEquals(20, albumsPage.total)
+        assertEquals(1, albumsPage.total)
+        assertFalse(NeteaseClient.parseNewAlbumsPage(albumRoot, offset = 0, limit = 2).hasMore)
         assertEquals("歌手甲 / 歌手乙", albumsPage.albums[0].artistName)
 
         val artistRoot = buildJsonObject {

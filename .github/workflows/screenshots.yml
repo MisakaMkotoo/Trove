@@ -74,9 +74,9 @@ jobs:
             adb shell settings put global window_animation_scale 0 || true
             adb shell settings put global transition_animation_scale 0 || true
             adb shell settings put global animator_duration_scale 0 || true
-            ./gradlew :androidApp:connectedDevDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.exodidio.tune.ui.navigation.AdaptiveScreenshotsTest --no-daemon
+            ./gradlew :androidApp:connectedProdDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.exodidio.tune.ui.navigation.AdaptiveScreenshotsTest --no-daemon
             mkdir -p shots
-            adb pull /sdcard/Android/data/com.exodidio.tune.dev/files/shots shots || true
+            adb pull /sdcard/Android/data/com.mashiro.favmusic/files/shots shots || true
             ls -la shots || true
             find . -name "01-appearance-adaptive.png" -o -name "*.png" | head -n 20
       - uses: actions/upload-artifact@v4

@@ -5,11 +5,81 @@
         <exclude domain="sharedpref" path="netease_cookie.xml" />
         <exclude domain="sharedpref" path="remote_music_library.xml" />
         <exclude domain="sharedpref" path="netease_wire.xml" />
+        <exclude domain="sharedpref" path="netease_stream_variants.xml" />
+        <exclude domain="sharedpref" path="netease-image-cache.xml" />
+        <exclude domain="sharedpref" path="remote_audio_cache.xml" />
+
+        <exclude domain="file" path="netease-account.json" />
+        <exclude domain="file" path="netease-playlists.json" />
+        <exclude domain="file" path="netease-cached-playlists.json" />
+        <exclude domain="file" path="netease-liked.json" />
+        <exclude domain="file" path="netease-liked-ids.json" />
+        <exclude domain="file" path="netease-mine.json" />
+        <exclude domain="file" path="netease-radars.json" />
+        <exclude domain="file" path="netease-artist-detail.json" />
+        <exclude domain="file" path="netease-featured-card-faces.json" />
+        <exclude domain="file" path="netease-stream-cache-dir" />
+        <exclude domain="file" path="netease-home-feed" />
+        <exclude domain="file" path="netease-detail-payloads" />
+        <exclude domain="file" path="netease-cloud-disk" />
+        <exclude domain="file" path="netease-covers" />
+        <exclude domain="file" path="netease-covers-hires" />
+        <exclude domain="file" path="netease-images" />
+        <exclude domain="file" path="netease-playlist-covers" />
+        <exclude domain="file" path="netease-audio" />
+        <exclude domain="file" path="remote-audio-cache" />
+        <exclude domain="file" path="remote-audio" />
+        <exclude domain="file" path="remote-library-cache.json" />
+        <exclude domain="file" path="remote-artwork" />
+        <exclude domain="file" path="imported-ncm" />
+        <exclude domain="file" path="artwork-local" />
+        <exclude domain="file" path="artwork-colors.json" />
+        <exclude domain="file" path="featured-blur" />
+        <exclude domain="file" path="autosync" />
+        <exclude domain="file" path="local-scanned-library.json" />
+        <exclude domain="file" path="imported-library.json" />
+        <exclude domain="file" path="playback-queue-tracks.json" />
+        <exclude domain="file" path="track-analyses.json" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="netease.xml" />
         <exclude domain="sharedpref" path="netease_cookie.xml" />
         <exclude domain="sharedpref" path="remote_music_library.xml" />
         <exclude domain="sharedpref" path="netease_wire.xml" />
+        <exclude domain="sharedpref" path="netease_stream_variants.xml" />
+        <exclude domain="sharedpref" path="netease-image-cache.xml" />
+        <exclude domain="sharedpref" path="remote_audio_cache.xml" />
+
+        <exclude domain="file" path="netease-account.json" />
+        <exclude domain="file" path="netease-playlists.json" />
+        <exclude domain="file" path="netease-cached-playlists.json" />
+        <exclude domain="file" path="netease-liked.json" />
+        <exclude domain="file" path="netease-liked-ids.json" />
+        <exclude domain="file" path="netease-mine.json" />
+        <exclude domain="file" path="netease-radars.json" />
+        <exclude domain="file" path="netease-artist-detail.json" />
+        <exclude domain="file" path="netease-featured-card-faces.json" />
+        <exclude domain="file" path="netease-stream-cache-dir" />
+        <exclude domain="file" path="netease-home-feed" />
+        <exclude domain="file" path="netease-detail-payloads" />
+        <exclude domain="file" path="netease-cloud-disk" />
+        <exclude domain="file" path="netease-covers" />
+        <exclude domain="file" path="netease-covers-hires" />
+        <exclude domain="file" path="netease-images" />
+        <exclude domain="file" path="netease-playlist-covers" />
+        <exclude domain="file" path="netease-audio" />
+        <exclude domain="file" path="remote-audio-cache" />
+        <exclude domain="file" path="remote-audio" />
+        <exclude domain="file" path="remote-library-cache.json" />
+        <exclude domain="file" path="remote-artwork" />
+        <exclude domain="file" path="imported-ncm" />
+        <exclude domain="file" path="artwork-local" />
+        <exclude domain="file" path="artwork-colors.json" />
+        <exclude domain="file" path="featured-blur" />
+        <exclude domain="file" path="autosync" />
+        <exclude domain="file" path="local-scanned-library.json" />
+        <exclude domain="file" path="imported-library.json" />
+        <exclude domain="file" path="playback-queue-tracks.json" />
+        <exclude domain="file" path="track-analyses.json" />
     </device-transfer>
 </data-extraction-rules>

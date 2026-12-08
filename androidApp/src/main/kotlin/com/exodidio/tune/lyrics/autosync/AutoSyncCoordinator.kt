@@ -3,15 +3,23 @@ package com.exodidio.tune.lyrics.autosync
 import android.content.Context
 import android.util.Log
 import com.exodidio.tune.lyrics.hasWordTimingLyrics
+import com.exodidio.tune.ui.navigation.endMs
 import com.exodidio.tune.ui.navigation.parsePlayerLyricsDocument
+import com.exodidio.tune.ui.navigation.startMs
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /**
@@ -28,7 +36,9 @@ internal object AutoSyncCoordinator {
     private const val MAX_LINE_MS = 12_000L
     private const val MIN_LINE_MS = 250L
     private const val MinWordMs = 40L
-    private val lock = Mutex()
+    private val inferenceLock = Mutex()
+    private val latestGeneration = AtomicLong(0L)
+    private val activeDecodeCancel = AtomicReference<AtomicBoolean?>(null)
 
     data class SyncLine(val index: Int, val text: String, val startMs: Long, val endMs: Long, val secondary: String?)
 
@@ -41,41 +51,35 @@ internal object AutoSyncCoordinator {
                 parsePlayerLyricsDocument(content).lines.any { it.words.isNotEmpty() }
             )
 
+    fun releaseIdleEngines() {
+        OnnxCtcEngine.releaseAll()
+        ZhAlignmentEngine.releaseAll()
+    }
+
     suspend fun align(
         context: Context,
         trackId: String,
         content: String,
         audioSource: String?,
         onProgress: ((Float) -> Unit)? = null,
-    ): Result? = lock.withLock {
-        try {
-            alignLocked(context, trackId, content, audioSource, onProgress)
-        } finally {
-            // 照 MeloX：任务结束（含取消）后清空共享会话缓存。
-            // 调用方不再 close() 共享引擎，否则缓存里会留下已关闭的 session。
-            OnnxCtcEngine.releaseAll()
-            ZhAlignmentEngine.releaseAll()
-        }
-    }
-
-    private suspend fun alignLocked(
-        context: Context,
-        trackId: String,
-        content: String,
-        audioSource: String?,
-        onProgress: ((Float) -> Unit)?,
     ): Result? {
+        val generation = latestGeneration.incrementAndGet()
+        activeDecodeCancel.getAndSet(null)?.set(true)
+
         if (hasWordTiming(content)) return null
         val parsed = parsePlayerLyricsDocument(content)
         if (parsed.lines.isEmpty()) return null
         if (parsed.lines.any { it.words.isNotEmpty() }) return null
         val lines = buildLines(parsed.lines) ?: return null
         if (lines.isEmpty()) return null
+        // 后处理版本参与 hash：日文改为按 token 合并后，旧缓存必须失效重新生成。
         val sourceHash = AutoSyncTimelineStore.sourceHash(
-            lines.joinToString("\n") { "${it.startMs}|${it.text}" },
+            "align-out-v2\n" + lines.joinToString("\n") { "${it.startMs}|${it.text}" },
         )
 
-        val installed = AutoSyncModelStore.installedLanguages(context)
+        val installed = withContext(Dispatchers.IO) {
+            AutoSyncModelStore.installedLanguages(context)
+        }
         if (installed.isEmpty()) {
             Log.i(TAG, "no models installed; keeping line lyrics for $trackId")
             return null
@@ -102,30 +106,88 @@ internal object AutoSyncCoordinator {
             return null
         }
 
-        // Cached timeline for this exact text + models avoids re-running inference.
-        val cached = AutoSyncTimelineStore.load(context, trackId)
-        val cachedLanguages = cached?.language?.split('+')?.filter { it.isNotBlank() }.orEmpty()
-        if (cached != null && cached.sourceHash == sourceHash && cachedLanguages.isNotEmpty()) {
+        // Cached timeline for this exact text + models avoids decoding audio or locking ONNX inference.
+        loadCachedResult(context, trackId, content, lines, sourceHash)?.let { return it }
+
+        ensureActiveForGeneration(generation)
+
+        // PCM 解码放在 inferenceLock 之外：不阻塞新切歌请求查缓存或抢占旧解码。
+        val decodeCancelled = AtomicBoolean(false)
+        activeDecodeCancel.set(decodeCancelled)
+        val cancelWatch = currentCoroutineContext()[Job]?.invokeOnCompletion { decodeCancelled.set(true) }
+        val pcm = try {
+            AutoSyncPcm.decode(audioSource, decodeCancelled)
+        } finally {
+            cancelWatch?.dispose()
+            activeDecodeCancel.compareAndSet(decodeCancelled, null)
+        } ?: run {
+            ensureActiveForGeneration(generation)
+            AutoSyncTrace.log(context, "align skipped: audio decode failed source=$audioSource")
+            return null
+        }
+        ensureActiveForGeneration(generation)
+        if (pcm.isEmpty()) {
+            AutoSyncTrace.log(context, "align skipped: decoded audio empty source=$audioSource")
+            return null
+        }
+
+        return inferenceLock.withLock {
+            ensureActiveForGeneration(generation)
+            loadCachedResult(context, trackId, content, lines, sourceHash)?.let { return@withLock it }
+            alignWithPcmLocked(
+                context = context,
+                trackId = trackId,
+                content = content,
+                lines = lines,
+                sourceHash = sourceHash,
+                planned = planned,
+                pcm = pcm,
+                generation = generation,
+                onProgress = onProgress,
+            )
+        }
+    }
+
+    private suspend fun ensureActiveForGeneration(generation: Long) {
+        currentCoroutineContext().ensureActive()
+        if (latestGeneration.get() != generation) {
+            throw CancellationException("Superseded alignment generation=$generation")
+        }
+    }
+
+    private suspend fun loadCachedResult(
+        context: Context,
+        trackId: String,
+        content: String,
+        lines: List<SyncLine>,
+        sourceHash: String,
+    ): Result? = withContext(Dispatchers.IO) {
+        val cached = AutoSyncTimelineStore.load(context, trackId) ?: return@withContext null
+        val cachedLanguages = cached.language.split('+').filter { it.isNotBlank() }
+        if (cached.sourceHash == sourceHash && cachedLanguages.isNotEmpty()) {
             val expectedModelKey = AutoSyncModelStore.timelineModelKey(context, cachedLanguages)
             if (expectedModelKey == null || cached.modelKey == expectedModelKey) {
                 val contentOut = buildContent(content, lines, timingsOf(cached))
                 if (contentOut != null) {
                     Log.i(TAG, "reused cached alignment for $trackId")
-                    return Result(contentOut, cached)
+                    return@withContext Result(contentOut, cached)
                 }
             }
         }
+        null
+    }
 
-        // 失败不写“已尝试”标记：MeloX 的接入方式是每次加载都重试，
-        // 瞬时失败（取流/解码）不能变成整个进程内永久不生效。
-        val pcm = AutoSyncPcm.decode(audioSource) ?: run {
-            AutoSyncTrace.log(context, "align skipped: audio decode failed source=$audioSource")
-            return null
-        }
-        if (pcm.isEmpty()) {
-            AutoSyncTrace.log(context, "align skipped: decoded audio empty source=$audioSource")
-            return null
-        }
+    private suspend fun alignWithPcmLocked(
+        context: Context,
+        trackId: String,
+        content: String,
+        lines: List<SyncLine>,
+        sourceHash: String,
+        planned: List<Pair<Int, AutoSyncLineLanguage>>,
+        pcm: FloatArray,
+        generation: Long,
+        onProgress: ((Float) -> Unit)?,
+    ): Result? {
         val totalMs = pcm.size * 1000L / SAMPLE_RATE
         // 流式解码可能被截断（试听片段/中途断开），歌词尾部会整段落空。
         val lastLineMs = lines.maxOf { it.startMs }
@@ -140,76 +202,79 @@ internal object AutoSyncCoordinator {
         val groups = planned.groupBy({ it.second }, { it.first }).entries
             .sortedBy { (_, indices) -> indices.first() }
 
-        groups.forEach { (language, indices) ->
-            currentCoroutineContext().ensureActive()
-            val engine: LineEngine = when (language) {
-                AutoSyncLineLanguage.Zh -> ZhAlignmentEngine.forLanguage(context, "zh")
-                    ?.let { ZhEngineHandle(it) }
-                    ?: run {
-                        AutoSyncTrace.log(context, "zh engine unavailable track=$trackId")
+        withContext(Dispatchers.Default) {
+            groups.forEach { (language, indices) ->
+                ensureActiveForGeneration(generation)
+                val engine: LineEngine = when (language) {
+                    AutoSyncLineLanguage.Zh -> ZhAlignmentEngine.forLanguage(context, "zh")
+                        ?.let { ZhEngineHandle(it) }
+                        ?: run {
+                            AutoSyncTrace.log(context, "zh engine unavailable track=$trackId")
+                            return@forEach
+                        }
+                    AutoSyncLineLanguage.En -> OnnxCtcEngine.forLanguage(context, "en")
+                        ?.let { CtcEngineHandle(it) }
+                        ?: run {
+                            AutoSyncTrace.log(context, "en engine unavailable track=$trackId")
+                            return@forEach
+                        }
+                    AutoSyncLineLanguage.Ja -> OnnxCtcEngine.forLanguage(context, "ja")
+                        ?.let { JaEngineHandle(it, context) }
+                        ?: run {
+                            AutoSyncTrace.log(context, "ja engine unavailable track=$trackId")
+                            return@forEach
+                        }
+                    AutoSyncLineLanguage.Unknown -> return@forEach
+                }
+                engineKeys[language.tag] = engine.modelLabel
+                val timingCountBefore = timings.size
+                indices.forEach { lineIndex ->
+                    ensureActiveForGeneration(generation)
+                    val line = lines.firstOrNull { it.index == lineIndex } ?: return@forEach
+                    val window = windowFor(lines, line, totalMs) ?: run {
+                        AutoSyncTrace.log(context, "line $lineIndex skipped: window outside audio")
                         return@forEach
                     }
-                AutoSyncLineLanguage.En -> OnnxCtcEngine.forLanguage(context, "en")
-                    ?.let { CtcEngineHandle(it) }
-                    ?: run {
-                        AutoSyncTrace.log(context, "en engine unavailable track=$trackId")
+                    val startSample = (window.first * SAMPLE_RATE / 1000L).toInt()
+                        .coerceIn(0, pcm.size)
+                    val endSample = (window.second * SAMPLE_RATE / 1000L).toInt()
+                        .coerceIn(startSample, pcm.size)
+                    if (endSample - startSample < SAMPLE_RATE / 10) {
+                        AutoSyncTrace.log(context, "line $lineIndex skipped: window shorter than 100ms")
                         return@forEach
                     }
-                AutoSyncLineLanguage.Ja -> OnnxCtcEngine.forLanguage(context, "ja")
-                    ?.let { JaEngineHandle(it, context) }
-                    ?: run {
-                        AutoSyncTrace.log(context, "ja engine unavailable track=$trackId")
-                        return@forEach
+                    val snippet = pcm.copyOfRange(startSample, endSample)
+                    val units = runCatching { engine.alignLine(line.text, snippet) }
+                        .onFailure { error ->
+                            if (error is CancellationException) throw error
+                            Log.w(TAG, "alignment failed for line $lineIndex", error)
+                            AutoSyncTrace.log(context, "line alignment failed index=$lineIndex", error)
+                        }
+                        .getOrNull()
+                    val sanitized = sanitize(units.orEmpty(), snippet.size * 1000L / SAMPLE_RATE)
+                    if (sanitized.isNotEmpty()) {
+                        timings[lineIndex] = sanitized.map {
+                            AutoSyncUnit(it.text, window.first + it.startMs, window.first + it.endMs)
+                        }
+                    } else {
+                        AutoSyncTrace.log(
+                            context,
+                            "line $lineIndex (${language.tag}) not aligned; keeping line timing",
+                        )
                     }
-                AutoSyncLineLanguage.Unknown -> return@forEach
+                    onProgress?.invoke(lineIndex.toFloat() / lines.size.coerceAtLeast(1))
+                }
+                AutoSyncTrace.log(
+                    context,
+                    "group ${language.tag} lines=${indices.size} aligned=${timings.size - timingCountBefore}",
+                )
             }
-            engineKeys[language.tag] = engine.modelLabel
-            val timingCountBefore = timings.size
-            indices.forEach { lineIndex ->
-                currentCoroutineContext().ensureActive()
-                val line = lines.firstOrNull { it.index == lineIndex } ?: return@forEach
-                val window = windowFor(lines, line, totalMs) ?: run {
-                    AutoSyncTrace.log(context, "line $lineIndex skipped: window outside audio")
-                    return@forEach
-                }
-                val startSample = (window.first * SAMPLE_RATE / 1000L).toInt()
-                    .coerceIn(0, pcm.size)
-                val endSample = (window.second * SAMPLE_RATE / 1000L).toInt()
-                    .coerceIn(startSample, pcm.size)
-                if (endSample - startSample < SAMPLE_RATE / 10) {
-                    AutoSyncTrace.log(context, "line $lineIndex skipped: window shorter than 100ms")
-                    return@forEach
-                }
-                val snippet = pcm.copyOfRange(startSample, endSample)
-                val units = runCatching { engine.alignLine(line.text, snippet) }
-                    .onFailure { error ->
-                        if (error is CancellationException) throw error
-                        Log.w(TAG, "alignment failed for line $lineIndex", error)
-                        AutoSyncTrace.log(context, "line alignment failed index=$lineIndex", error)
-                    }
-                    .getOrNull()
-                val sanitized = sanitize(units.orEmpty(), snippet.size * 1000L / SAMPLE_RATE)
-                if (sanitized.isNotEmpty()) {
-                    timings[lineIndex] = sanitized.map {
-                        AutoSyncUnit(it.text, window.first + it.startMs, window.first + it.endMs)
-                    }
-                } else {
-                    AutoSyncTrace.log(
-                        context,
-                        "line $lineIndex (${language.tag}) not aligned; keeping line timing",
-                    )
-                }
-                onProgress?.invoke(lineIndex.toFloat() / lines.size.coerceAtLeast(1))
-            }
-            AutoSyncTrace.log(
-                context,
-                "group ${language.tag} lines=${indices.size} aligned=${timings.size - timingCountBefore}",
-            )
         }
         if (timings.isEmpty()) {
             AutoSyncTrace.log(context, "align produced no timing track=$trackId lines=${lines.size}")
             return null
         }
+        ensureActiveForGeneration(generation)
 
         val languages = engineKeys.keys.mapNotNull { tag ->
             when (tag) {
@@ -219,20 +284,23 @@ internal object AutoSyncCoordinator {
                 else -> null
             }
         }.sorted()
-        val modelKey = AutoSyncModelStore.timelineModelKey(context, languages)
-            ?: engineKeys.entries.joinToString("+") { "${it.key}:${it.value}" }
-        val timeline = AutoSyncTimeline(
-            trackKey = trackId,
-            sourceHash = sourceHash,
-            language = engineKeys.keys.sorted().joinToString("+"),
-            engine = engineKeys.entries.joinToString("+") { "${it.key}:${it.value}" },
-            lines = lines.mapNotNull { line ->
-                timings[line.index]?.let { AutoSyncLineTiming(line.index, it, 0.0) }
-            },
-            createdAtMs = System.currentTimeMillis(),
-            modelKey = modelKey,
-        )
-        AutoSyncTimelineStore.save(context, timeline)
+        val timeline = withContext(Dispatchers.IO) {
+            val modelKey = AutoSyncModelStore.timelineModelKey(context, languages)
+                ?: engineKeys.entries.joinToString("+") { "${it.key}:${it.value}" }
+            AutoSyncTimeline(
+                trackKey = trackId,
+                sourceHash = sourceHash,
+                language = engineKeys.keys.sorted().joinToString("+"),
+                engine = engineKeys.entries.joinToString("+") { "${it.key}:${it.value}" },
+                lines = lines.mapNotNull { line ->
+                    timings[line.index]?.let { AutoSyncLineTiming(line.index, it, 0.0) }
+                },
+                createdAtMs = System.currentTimeMillis(),
+                modelKey = modelKey,
+            ).also {
+                AutoSyncTimelineStore.save(context, it)
+            }
+        }
         val contentOut = buildContent(content, lines, timings) ?: return null
         onProgress?.invoke(1f)
         return Result(contentOut, timeline)
@@ -246,9 +314,9 @@ internal object AutoSyncCoordinator {
         val out = ArrayList<SyncLine>(timed.size)
         timed.forEachIndexed { index, line ->
             if (line.isCountdown) return@forEachIndexed
-            val startMs = ((line.timestampSeconds ?: 0f) * 1000f).toLong()
-            val nextStart = timed.getOrNull(index + 1)?.timestampSeconds?.let { (it * 1000f).toLong() }
-            val endMs = line.endTimestampSeconds?.let { (it * 1000f).toLong() }
+            val startMs = line.startMs() ?: return@forEachIndexed
+            val nextStart = timed.getOrNull(index + 1)?.startMs()
+            val endMs = line.endMs()
                 ?: nextStart
                 ?: (startMs + MAX_LINE_MS)
             val text = line.primary.trim()
@@ -382,7 +450,6 @@ internal object AutoSyncCoordinator {
     private interface LineEngine {
         val modelLabel: String
         fun alignLine(text: String, snippet: FloatArray): List<AutoSyncUnit>
-        fun close()
     }
 
     private class CtcEngineHandle(private val engine: OnnxCtcEngine) : LineEngine {
@@ -402,8 +469,6 @@ internal object AutoSyncCoordinator {
                 frameHopSeconds = engine.manifest.frameHopSeconds,
             )
         }
-
-        override fun close() = engine.close()
     }
 
     private class JaEngineHandle(
@@ -462,8 +527,6 @@ internal object AutoSyncCoordinator {
                 frameSeconds = manifest.frameHopSeconds,
             ).orEmpty()
         }
-
-        override fun close() = engine.close()
     }
 
     private class ZhEngineHandle(private val engine: ZhAlignmentEngine) : LineEngine {
@@ -477,8 +540,6 @@ internal object AutoSyncCoordinator {
             val spans = engine.alignWindow(snippet, tokenIds) ?: return emptyList()
             return chineseUnits(text, normalized, engine.manifest, spans)
         }
-
-        override fun close() = engine.close()
     }
 
     private fun mapSpansToCharUnits(
@@ -523,13 +584,14 @@ internal object AutoSyncCoordinator {
             previousKnown[index] = seen
             if (resolved[index] != null) seen = true
         }
-        return readings.mapIndexed { index, reading ->
+        val units = readings.mapIndexed { index, reading ->
             val value = resolved[index]
             if (value != null) {
                 AutoSyncUnit(
                     text = reading.char,
                     startMs = (value.first * 1000.0).roundToLong(),
                     endMs = (value.second * 1000.0).roundToLong(),
+                    groupId = reading.tokenId,
                 )
             } else {
                 val position = when {
@@ -538,9 +600,11 @@ internal object AutoSyncCoordinator {
                     else -> 0.0
                 }
                 val ms = (position * 1000.0).roundToLong()
-                AutoSyncUnit(text = reading.char, startMs = ms, endMs = ms)
+                AutoSyncUnit(text = reading.char, startMs = ms, endMs = ms, groupId = reading.tokenId)
             }
         }
+        // 日文按 OpenJTalk token 合并：一个词一个 unit，避免单假名和“半个词”被拆走。
+        return mergeAutoSyncUnitsByGroup(units)
     }
 
     private fun locateInnerOffset(full: List<String>, inner: List<String>): Int? {

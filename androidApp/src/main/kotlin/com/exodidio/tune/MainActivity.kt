@@ -29,6 +29,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -52,13 +53,11 @@ import com.exodidio.tune.library.readTextFromUri
 import com.exodidio.tune.library.writeTextToUri
 import com.exodidio.tune.settings.ThemeMode
 import com.exodidio.tune.settings.ThemePreferences
-import com.exodidio.tune.sync.AndroidSyncRuntime
 import com.exodidio.tune.library.LocalLibraryScanner
 import com.exodidio.tune.library.ScanFolderPreferences
 import com.exodidio.tune.library.audioPermission
 import com.exodidio.tune.sync.LibraryPlaylist
 import com.exodidio.tune.sync.metadataObject
-import com.exodidio.tune.player.AndroidPlaybackRuntime
 import com.exodidio.tune.player.AndroidPlaybackSession
 import com.exodidio.tune.player.PlaybackService
 import com.exodidio.tune.player.PlaybackRequest
@@ -86,6 +85,9 @@ import com.exodidio.tune.ui.screens.InsightViewModel
 private data class ManualLyricsOverride(val trackId: String, val content: String)
 
 class MainActivity : ComponentActivity() {
+    private val appContainer: TuneAppContainer by lazy(LazyThreadSafetyMode.NONE) {
+        TuneAppContainer.from(applicationContext)
+    }
     private var playbackServiceStarted = false
     private var systemMusicVolumeState by mutableFloatStateOf(0f)
     private val viewModel: MainViewModel by viewModels {
@@ -93,35 +95,35 @@ class MainActivity : ComponentActivity() {
     }
     private val tracksViewModel: LibraryTracksViewModel by viewModels {
         LibraryTracksViewModel.Factory(
-            AndroidSyncRuntime.syncStore,
-            AndroidPlaybackRuntime.controller(),
+            appContainer.syncStore,
+            appContainer.playbackRuntime.controller(),
             com.exodidio.tune.player.PlaybackPreferences(applicationContext).hideShortAudio,
         )
     }
     private val insightViewModel: InsightViewModel by viewModels {
         InsightViewModel.Factory(
-            AndroidSyncRuntime.syncStore,
-            AndroidPlaybackRuntime.controller(),
+            appContainer.syncStore,
+            appContainer.playbackRuntime.controller(),
         )
     }
     private val artistsViewModel: LibraryArtistsViewModel by viewModels {
-        LibraryArtistsViewModel.Factory(applicationContext, AndroidSyncRuntime.syncStore)
+        LibraryArtistsViewModel.Factory(applicationContext, appContainer.syncStore)
     }
     private val albumsViewModel: LibraryAlbumsViewModel by viewModels {
         LibraryAlbumsViewModel.Factory(
-            AndroidSyncRuntime.syncStore,
-            AndroidPlaybackRuntime.controller(),
+            appContainer.syncStore,
+            appContainer.playbackRuntime.controller(),
             LibraryAlbumsLayoutPreferences(applicationContext),
         )
     }
     private val genresViewModel: LibraryGenresViewModel by viewModels {
-        LibraryGenresViewModel.Factory(AndroidSyncRuntime.syncStore)
+        LibraryGenresViewModel.Factory(appContainer.syncStore)
     }
     private val composersViewModel: LibraryComposersViewModel by viewModels {
-        LibraryComposersViewModel.Factory(AndroidSyncRuntime.syncStore)
+        LibraryComposersViewModel.Factory(appContainer.syncStore)
     }
     private val playlistsViewModel: LibraryPlaylistsViewModel by viewModels {
-        LibraryPlaylistsViewModel.Factory(applicationContext, AndroidSyncRuntime.syncStore)
+        LibraryPlaylistsViewModel.Factory(applicationContext, appContainer.syncStore)
     }
 
     // M3U playlist import/export via the Storage Access Framework.
@@ -153,50 +155,49 @@ class MainActivity : ComponentActivity() {
     }
     private val searchViewModel: LibrarySearchViewModel by viewModels {
         LibrarySearchViewModel.Factory(
-            AndroidSyncRuntime.syncStore,
+            appContainer.syncStore,
             com.exodidio.tune.player.PlaybackPreferences(applicationContext).hideShortAudio,
             applicationContext,
         )
     }
     private val albumDetailsViewModel: AlbumDetailsViewModel by viewModels {
-        AlbumDetailsViewModel.Factory(AndroidSyncRuntime.syncStore, AndroidPlaybackRuntime.controller())
+        AlbumDetailsViewModel.Factory(appContainer.syncStore, appContainer.playbackRuntime.controller())
     }
     private val playlistDetailsViewModel: PlaylistDetailsViewModel by viewModels {
-        PlaylistDetailsViewModel.Factory(AndroidSyncRuntime.syncStore, AndroidPlaybackRuntime.controller())
+        PlaylistDetailsViewModel.Factory(appContainer.syncStore, appContainer.playbackRuntime.controller())
     }
     private val artistDetailsViewModel: ArtistDetailsViewModel by viewModels {
-        ArtistDetailsViewModel.Factory(AndroidSyncRuntime.syncStore, AndroidPlaybackRuntime.controller())
+        ArtistDetailsViewModel.Factory(appContainer.syncStore, appContainer.playbackRuntime.controller())
     }
     private val genreDetailsViewModel: GenreDetailsViewModel by viewModels {
-        GenreDetailsViewModel.Factory(AndroidSyncRuntime.syncStore, AndroidPlaybackRuntime.controller())
+        GenreDetailsViewModel.Factory(appContainer.syncStore, appContainer.playbackRuntime.controller())
     }
     private val foldersViewModel: com.exodidio.tune.ui.screens.LibraryFoldersViewModel by viewModels {
         com.exodidio.tune.ui.screens.LibraryFoldersViewModel.Factory(
             applicationContext,
-            AndroidSyncRuntime.syncStore,
-            AndroidPlaybackRuntime.controller(),
+            appContainer.syncStore,
+            appContainer.playbackRuntime.controller(),
         )
     }
     private val composerDetailsViewModel: ComposerDetailsViewModel by viewModels {
-        ComposerDetailsViewModel.Factory(AndroidSyncRuntime.syncStore, AndroidPlaybackRuntime.controller())
+        ComposerDetailsViewModel.Factory(appContainer.syncStore, appContainer.playbackRuntime.controller())
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         requestHighRefreshRate()
-        AndroidSyncRuntime.initialize(applicationContext)
+        val container = appContainer
         com.exodidio.tune.netease.NeteaseRepository.initialize(applicationContext)
         com.exodidio.tune.netease.NeteaseWifiAutoCacheManager.initialize(applicationContext)
         com.exodidio.tune.ui.components.TuneImages.initialize(applicationContext)
-        AndroidPlaybackRuntime.initialize(applicationContext, AndroidSyncRuntime.syncStore)
         com.exodidio.tune.lyrics.LyricOffsetStore.initialize(applicationContext)
         // 先把上次同步的电脑曲库垫进去，界面不用等网络；随后再后台刷新。
         // 恢复也放到 IO：整库元数据解析不能占着 onCreate 的主线程。
         lifecycleScope.launch(Dispatchers.IO) {
             // 启动读盘全部在后台：先等本地曲库与网易云缓存就绪，再做首页匹配/恢复，
             // 避免拿空库比对导致“未匹配”被写盘。
-            runCatching { AndroidSyncRuntime.syncStore.awaitLoaded() }
+            runCatching { container.syncStore.awaitLoaded() }
             runCatching { com.exodidio.tune.netease.NeteaseRepository.awaitDiskLoaded() }
             runCatching { com.exodidio.tune.netease.NeteaseRepository.loadHome(applicationContext) }
             runCatching { com.exodidio.tune.sync.RemoteMusicLibrary.restoreCached(applicationContext) }
@@ -213,17 +214,24 @@ class MainActivity : ComponentActivity() {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
             val activePage = uiState.currentPage
             val activeDestination = uiState.selectedDestination
-            val allTracks by AndroidSyncRuntime.syncStore.tracks.collectAsStateWithLifecycle(initialValue = emptyList())
+            val allTracks by appContainer.syncStore.tracks.collectAsStateWithLifecycle(initialValue = emptyList())
             // 播放器的曲目视图必须包含在线流式曲目，否则收藏/封面等元数据会缺失。
-            val playbackOnlyTracks by AndroidSyncRuntime.syncStore.playbackOnlyTracksFlow
+            val playbackOnlyTracks by appContainer.syncStore.playbackOnlyTracksFlow
                 .collectAsStateWithLifecycle(initialValue = emptyList())
-            val restoredQueueTracks by AndroidSyncRuntime.syncStore.restoredQueueTracksFlow
+            val restoredQueueTracks by appContainer.syncStore.restoredQueueTracksFlow
                 .collectAsStateWithLifecycle(initialValue = emptyMap())
-            val playbackQueueTracks = remember(allTracks, playbackOnlyTracks, restoredQueueTracks) {
-                allTracks + playbackOnlyTracks + restoredQueueTracks.values
+            val playbackQueueTracks by produceState(
+                initialValue = emptyList<com.exodidio.tune.sync.LibraryTrack>(),
+                allTracks,
+                playbackOnlyTracks,
+                restoredQueueTracks,
+            ) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    (allTracks + playbackOnlyTracks + restoredQueueTracks.values).distinctBy { it.id }
+                }
             }
-            val moodRadioEligibleTrackIds by AndroidSyncRuntime.syncStore.moodRadioEligibleTrackIds.collectAsStateWithLifecycle(initialValue = emptySet())
-            val allPlaylists by AndroidSyncRuntime.syncStore.playlists.collectAsStateWithLifecycle(initialValue = emptyList())
+            val moodRadioEligibleTrackIds by appContainer.syncStore.moodRadioEligibleTrackIds.collectAsStateWithLifecycle(initialValue = emptySet())
+            val allPlaylists by appContainer.syncStore.playlists.collectAsStateWithLifecycle(initialValue = emptyList())
             val homeUiState by if (activeDestination == AppDestination.Home && activePage == AppStackPage.Root) {
                 tracksViewModel.homeUiState.collectAsStateWithLifecycle()
             } else {
@@ -272,17 +280,17 @@ class MainActivity : ComponentActivity() {
             val artistDetailsUiState by if (activePage == AppStackPage.ArtistDetails) artistDetailsViewModel.uiState.collectAsStateWithLifecycle() else remember { mutableStateOf(artistDetailsViewModel.uiState.value) }
             val genreDetailsUiState by if (activePage == AppStackPage.GenreDetails) genreDetailsViewModel.uiState.collectAsStateWithLifecycle() else remember { mutableStateOf(genreDetailsViewModel.uiState.value) }
             val composerDetailsUiState by if (activePage == AppStackPage.ComposerDetails) composerDetailsViewModel.uiState.collectAsStateWithLifecycle() else remember { mutableStateOf(composerDetailsViewModel.uiState.value) }
-            val playbackController = AndroidPlaybackRuntime.controller()
+            val playbackController = appContainer.playbackRuntime.controller()
             val playbackPreferences = remember { com.exodidio.tune.player.PlaybackPreferences(applicationContext) }
             val normalizationPreferences = remember { com.exodidio.tune.player.NormalizationPreferences(applicationContext) }
             val equalizerPreferences = remember { com.exodidio.tune.player.EqualizerPreferences(applicationContext) }
             val lyricsPreferences = remember { LyricsPreferences(applicationContext) }
-            val lyricsService = remember(applicationContext) { AndroidLyricsService(AndroidSyncRuntime.syncStore, appContext = applicationContext) }
+            val lyricsService = remember(applicationContext) { AndroidLyricsService(appContainer.syncStore, appContext = applicationContext) }
             val preferenceScope = rememberCoroutineScope()
-            // Auto-scan on app launch (#18): when a scan folder is configured,
-            // audio permission is granted, and the library is empty, populate the
-            // library automatically without requiring the user to tap "Scan".
-            val scanner = remember { LocalLibraryScanner(applicationContext, AndroidSyncRuntime.syncStore) }
+            // Auto-scan on app launch (#18): when a scan folder is configured and
+            // audio permission is granted, perform a fast incremental MediaStore check
+            // so newly added/removed local files appear without rescanning unchanged rows.
+            val scanner = remember { LocalLibraryScanner(applicationContext, appContainer.syncStore) }
             val scanFolders = remember { ScanFolderPreferences(applicationContext) }
             var autoScanPending by remember { mutableStateOf(false) }
 
@@ -295,10 +303,9 @@ class MainActivity : ComponentActivity() {
                         if (granted && autoScanPending) {
                             autoScanPending = false
                             val whitelist = scanFolders.folders.first()
-                            // 曲库在后台读盘，直接判空会把“还没读完”当成“空库”，每次冷启动都全量重扫。
-                            runCatching { AndroidSyncRuntime.syncStore.awaitLoaded() }
-                            if (whitelist.isNotEmpty() && AndroidSyncRuntime.syncStore.tracks.value.isEmpty()) {
-                                scanner.scan(whitelist)
+                            runCatching { appContainer.syncStore.awaitLoaded() }
+                            if (whitelist.isNotEmpty()) {
+                                scanner.scanIfChanged(whitelist)
                             }
                         }
                     }
@@ -309,10 +316,10 @@ class MainActivity : ComponentActivity() {
                 if (activity.checkSelfPermission(audioPermission()) == PackageManager.PERMISSION_GRANTED) {
                     preferenceScope.launch {
                         val whitelist = scanFolders.folders.first()
-                        runCatching { AndroidSyncRuntime.syncStore.awaitLoaded() }
-                        if (whitelist.isNotEmpty() && AndroidSyncRuntime.syncStore.tracks.value.isEmpty()) {
+                        runCatching { appContainer.syncStore.awaitLoaded() }
+                        if (whitelist.isNotEmpty()) {
                             scanner.refreshPermission(true, false)
-                            scanner.scan(whitelist)
+                            scanner.scanIfChanged(whitelist)
                         }
                     }
                 } else {
@@ -341,10 +348,15 @@ class MainActivity : ComponentActivity() {
             val funFeaturesSettings by playbackPreferences.funFeatures.collectAsStateWithLifecycle(
                 initialValue = com.exodidio.tune.player.FunFeaturesSettings(),
             )
-            val dailyListeningStats by AndroidSyncRuntime.syncStore.dailyTrackListeningStats
+            val dailyListeningStats by appContainer.syncStore.dailyTrackListeningStats
                 .collectAsStateWithLifecycle(initialValue = emptyList())
-            val trackPlayCounts = remember(dailyListeningStats) {
-                com.exodidio.tune.library.SmartPlaylistEngine.aggregatePlayCounts(dailyListeningStats)
+            val trackPlayCounts by produceState(
+                initialValue = emptyMap<String, Int>(),
+                dailyListeningStats,
+            ) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    com.exodidio.tune.library.SmartPlaylistEngine.aggregatePlayCounts(dailyListeningStats)
+                }
             }
             LaunchedEffect(audioQualityMode) {
                 com.exodidio.tune.player.AudioQualityRuntime.mode = audioQualityMode
@@ -366,14 +378,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
             // Normalization is always available: cached BS.1770 analysis + real-time adaptive LUFS follower.
-            val normalizationAvailable by AndroidSyncRuntime.syncStore.analysisAvailable.collectAsStateWithLifecycle(initialValue = true)
+            val normalizationAvailable by appContainer.syncStore.analysisAvailable.collectAsStateWithLifecycle(initialValue = true)
             // 位置清零的结构状态：5Hz position tick 不再触发整页重组（位置由叶子自行订阅）。
             val playbackState by remember(playbackController) {
                 playbackController.state
                     .map { it.withoutPosition() }
                     .distinctUntilChanged()
             }.collectAsStateWithLifecycle(
-                initialValue = playbackController.state.value.withoutPosition(),
+                initialValue = remember(playbackController) {
+                    playbackController.state.value.withoutPosition()
+                },
             )
             val playbackQueue by playbackController.queue.collectAsStateWithLifecycle()
             val moodRadioActive by playbackController.moodRadioActive.collectAsStateWithLifecycle()
@@ -388,7 +402,7 @@ class MainActivity : ComponentActivity() {
                 else -> null
             }
             val providerLyricsFlow = remember(lyricsTrackId) {
-                lyricsTrackId?.let(AndroidSyncRuntime.syncStore::providerLyrics) ?: flowOf(null)
+                lyricsTrackId?.let(appContainer.syncStore::providerLyrics) ?: flowOf(null)
             }
             val providerLyrics by providerLyricsFlow.collectAsStateWithLifecycle(initialValue = null)
             var manualLyricsOverride by remember { mutableStateOf<ManualLyricsOverride?>(null) }
@@ -412,7 +426,7 @@ class MainActivity : ComponentActivity() {
                 if (previous != null && previous != lyricsFetchKey) {
                     lyricsService.cancelAutoAlign()
                     lyricsService.invalidateSearchCache()
-                    AndroidSyncRuntime.syncStore.clearNonManualProviderLyrics()
+                    appContainer.syncStore.clearNonManualProviderLyrics()
                 }
             }
             var previousAutoAlignEnabled by remember { mutableStateOf<Boolean?>(null) }
@@ -422,7 +436,7 @@ class MainActivity : ComponentActivity() {
                 previousAutoAlignEnabled = enabled
                 if (wasEnabled == true && !enabled) {
                     lyricsService.cancelAutoAlign()
-                    AndroidSyncRuntime.syncStore.restoreAllAlignedLyrics()
+                    appContainer.syncStore.restoreAllAlignedLyrics()
                 }
             }
             LaunchedEffect(lyricsTrackId, providerLyrics, lyricsSettings, perSongLyricsConfigs, manualLyricsOverride) {
@@ -580,7 +594,7 @@ class MainActivity : ComponentActivity() {
                         onAddToQueue = playbackController::append,
                         onAddToFavorites = { trackIds ->
                             preferenceScope.launch {
-                                trackIds.forEach { trackId -> AndroidSyncRuntime.syncStore.setFavorite(trackId, true) }
+                                trackIds.forEach { trackId -> appContainer.syncStore.setFavorite(trackId, true) }
                             }
                         },
                     ),
@@ -724,8 +738,8 @@ class MainActivity : ComponentActivity() {
                     onEqualizerProfileReset = { key -> preferenceScope.launch { equalizerPreferences.resetDefault(key) } },
                     onEqualizerProfileDelete = { key -> preferenceScope.launch { equalizerPreferences.deleteProfile(key) } },
                     funFeatures = funFeaturesSettings,
-                    onFunFeaturesChanged = { updated ->
-                        preferenceScope.launch { playbackPreferences.setFunFeatures(updated) }
+                    onFunFeaturesChanged = { feature, enabled ->
+                        preferenceScope.launch { playbackPreferences.setFunFeature(feature, enabled) }
                     },
                     onExportBackup = {
                         exportBackupLauncher.launch("trove-backup-${java.time.LocalDate.now()}.zip")
@@ -752,16 +766,16 @@ class MainActivity : ComponentActivity() {
                 onSearchLyrics = { track, title, artist -> lyricsService.search(track.id, title, artist, lyricsSettings) },
                 onLyricsSelected = { trackId, lyric ->
                     lyricsService.cancelAutoAlign(trackId)
-                    AndroidSyncRuntime.syncStore.saveProviderLyrics(trackId, lyric.content, lyric.source, manual = true)
+                    appContainer.syncStore.saveProviderLyrics(trackId, lyric.content, lyric.source, manual = true)
                     if (trackId == lyricsTrackId) manualLyricsOverride = ManualLyricsOverride(trackId, lyric.content)
                 },
                 lyricsMenu = com.exodidio.tune.ui.components.LyricsMenuActions(
                     lyricsSettings = lyricsSettings,
                     perSongConfigs = perSongLyricsConfigs,
                     hasAutoSyncModels = hasAutoSyncModels,
-                    sourceFlowFor = AndroidSyncRuntime.syncStore::providerLyricsSource,
-                    baseSourceFor = AndroidSyncRuntime.syncStore::currentProviderLyricsBaseSource,
-                    lyricsContentFlowFor = AndroidSyncRuntime.syncStore::providerLyrics,
+                    sourceFlowFor = appContainer.syncStore::providerLyricsSource,
+                    baseSourceFor = appContainer.syncStore::currentProviderLyricsBaseSource,
+                    lyricsContentFlowFor = appContainer.syncStore::providerLyrics,
                     onSelectSource = { trackId, source ->
                         if (trackId == lyricsTrackId) manualLyricsOverride = null
                         if (lyricsSettings.perSongLyricsConfigEnabled) {
@@ -798,9 +812,9 @@ class MainActivity : ComponentActivity() {
                                 )
                                 if (!enabled) {
                                     lyricsService.cancelAutoAlign(trackId)
-                                    AndroidSyncRuntime.syncStore.restoreAlignedLyrics(trackId)
+                                    appContainer.syncStore.restoreAlignedLyrics(trackId)
                                 } else {
-                                    val content = AndroidSyncRuntime.syncStore.currentProviderLyrics(trackId)
+                                    val content = appContainer.syncStore.currentProviderLyrics(trackId)
                                     if (!content.isNullOrBlank()) {
                                         lyricsService.alignCachedLyrics(trackId, content, lyricsSettings)
                                     }
@@ -814,7 +828,7 @@ class MainActivity : ComponentActivity() {
                         preferenceScope.launch {
                             com.exodidio.tune.lyrics.PerSongLyricsConfigStore.clearTrack(applicationContext, trackId)
                             lyricsService.cancelAutoAlign(trackId)
-                            AndroidSyncRuntime.syncStore.clearProviderLyrics(trackId)
+                            appContainer.syncStore.clearProviderLyrics(trackId)
                             lyricsService.fetch(trackId, lyricsSettings)
                         }
                     },
@@ -840,7 +854,7 @@ class MainActivity : ComponentActivity() {
                 onRepeatModeChange = playbackController::setRepeatMode,
                 onFavoriteToggle = { trackId, favorite ->
                     preferenceScope.launch {
-                        AndroidSyncRuntime.syncStore.setFavorite(trackId, favorite)
+                        appContainer.syncStore.setFavorite(trackId, favorite)
                     }
                 },
                 onNeteaseLikeToggle = { trackId, liked ->
@@ -854,7 +868,7 @@ class MainActivity : ComponentActivity() {
                             ).show()
                         } else {
                             val track = playbackQueueTracks.firstOrNull { it.id == trackId }
-                                ?: AndroidSyncRuntime.syncStore.trackForPlayback(trackId)
+                                ?: appContainer.syncStore.trackForPlayback(trackId)
                             preferenceScope.launch {
                                 com.exodidio.tune.netease.NeteaseRepository
                                     .setTrackLiked(this@MainActivity, track, songId, liked)
@@ -1011,7 +1025,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val content = withContext(Dispatchers.IO) { readTextFromUri(contentResolver, uri) } ?: return@launch
             val paths = parseM3u(content)
-            val store = AndroidSyncRuntime.syncStore
+            val store = appContainer.syncStore
             val matched = matchTracks(paths, store.tracks.value)
             if (matched.isNotEmpty()) {
                 val displayName = uri.lastPathSegment?.let { it.substringBeforeLast('.') } ?: "Imported playlist"
@@ -1023,25 +1037,27 @@ class MainActivity : ComponentActivity() {
 
     private fun handleM3uExport(uri: Uri, playlistId: String) {
         lifecycleScope.launch {
-            val store = AndroidSyncRuntime.syncStore
-            val allTracks = store.tracks.value + store.onlineFavorites.value + store.playbackOnlyTracksFlow.value
-            val trackById = allTracks.associateBy { it.id }
-            val selectedTracks = if (playlistId == com.exodidio.tune.ui.screens.FavoritesPlaylistId) {
-                allTracks.filter { com.exodidio.tune.ui.screens.isFavoriteOf(it.metadataObject()) }
-            } else {
-                val playlist = store.playlists.value.firstOrNull { it.id == playlistId }
-                val smartSpec = playlist?.let { com.exodidio.tune.library.SmartPlaylistEngine.parseSpec(it.metadataJson) }
-                if (smartSpec != null) {
-                    val playCounts = com.exodidio.tune.library.SmartPlaylistEngine.aggregatePlayCounts(
-                        store.dailyTrackListeningStats.value,
-                    )
-                    com.exodidio.tune.library.SmartPlaylistEngine.evaluate(smartSpec, allTracks, playCounts)
+            val store = appContainer.syncStore
+            val entries = withContext(Dispatchers.Default) {
+                val allTracks = store.tracks.value + store.onlineFavorites.value + store.playbackOnlyTracksFlow.value
+                val trackById = allTracks.associateBy { it.id }
+                val selectedTracks = if (playlistId == com.exodidio.tune.ui.screens.FavoritesPlaylistId) {
+                    allTracks.filter { com.exodidio.tune.ui.screens.isFavoriteOf(it.metadataObject()) }
                 } else {
-                    playlist?.trackIds?.mapNotNull(trackById::get).orEmpty()
+                    val playlist = store.playlists.value.firstOrNull { it.id == playlistId }
+                    val smartSpec = playlist?.let { com.exodidio.tune.library.SmartPlaylistEngine.parseSpec(it.metadataJson) }
+                    if (smartSpec != null) {
+                        val playCounts = com.exodidio.tune.library.SmartPlaylistEngine.aggregatePlayCounts(
+                            store.dailyTrackListeningStats.value,
+                        )
+                        com.exodidio.tune.library.SmartPlaylistEngine.evaluate(smartSpec, allTracks, playCounts)
+                    } else {
+                        playlist?.trackIds?.mapNotNull(trackById::get).orEmpty()
+                    }
                 }
-            }
-            val entries = selectedTracks.mapNotNull { track ->
-                track.audioPath?.takeIf { it.isNotBlank() }?.let { path -> track.title to path }
+                selectedTracks.mapNotNull { track ->
+                    track.audioPath?.takeIf { it.isNotBlank() }?.let { path -> track.title to path }
+                }
             }
             if (entries.isEmpty()) {
                 android.widget.Toast.makeText(
@@ -1070,7 +1086,7 @@ class MainActivity : ComponentActivity() {
         val name = if (playlistId == com.exodidio.tune.ui.screens.FavoritesPlaylistId) {
             getString(R.string.library_favorites)
         } else {
-            AndroidSyncRuntime.syncStore.playlists.value.firstOrNull { it.id == playlistId }?.name
+            appContainer.syncStore.playlists.value.firstOrNull { it.id == playlistId }?.name
         }
         val base = name?.takeIf { it.isNotBlank() } ?: "playlist"
         return "$base.m3u8"
@@ -1094,7 +1110,7 @@ class MainActivity : ComponentActivity() {
             val result = com.exodidio.tune.settings.AppBackupManager.exportBackup(
                 context = applicationContext,
                 uri = uri,
-                syncStore = AndroidSyncRuntime.syncStore,
+                syncStore = appContainer.syncStore,
             )
             val message = result.fold(
                 onSuccess = { summary ->
@@ -1113,7 +1129,7 @@ class MainActivity : ComponentActivity() {
             val result = com.exodidio.tune.settings.AppBackupManager.restoreBackup(
                 context = applicationContext,
                 uri = uri,
-                syncStore = AndroidSyncRuntime.syncStore,
+                syncStore = appContainer.syncStore,
             )
             val message = result.fold(
                 onSuccess = { summary ->
@@ -1129,7 +1145,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         com.exodidio.tune.netease.NeteaseRepository.onAppForeground()
-        AndroidPlaybackRuntime.controller().syncPositionOnForeground()
+        appContainer.playbackRuntime.controller().syncPositionOnForeground()
     }
 
     override fun onResume() {

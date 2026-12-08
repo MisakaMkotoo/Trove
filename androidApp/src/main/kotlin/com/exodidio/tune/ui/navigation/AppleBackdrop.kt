@@ -46,7 +46,18 @@ private data class AppleTextureKey(
     val blurPasses: Int,
 )
 
-private val appleTextureCache = LruCache<AppleTextureKey, Bitmap>(6)
+private const val AppleBackdropFrameIntervalNs = 33_333_333L
+
+private val appleTextureCache = object : LruCache<AppleTextureKey, Bitmap>(6) {
+    override fun entryRemoved(
+        evicted: Boolean,
+        key: AppleTextureKey,
+        oldValue: Bitmap,
+        newValue: Bitmap?,
+    ) {
+        // 引用移出缓存以便 GC 立即回收像素内存；不直接调用 recycle()，避免正在绘制中的 Compose 节点崩溃。
+    }
+}
 
 @Composable
 internal fun ApplePlayerBackdrop(
@@ -150,9 +161,13 @@ internal fun ApplePlayerBackdrop(
     LaunchedEffect(animated) {
         if (!animated) return@LaunchedEffect
         val start = withFrameNanos { it }
+        var lastUpdateNs = start
         while (true) {
             val now = withFrameNanos { it }
-            time = (now - start) / 1_000_000_000f
+            if (now - lastUpdateNs >= AppleBackdropFrameIntervalNs) {
+                lastUpdateNs = now
+                time = (now - start) / 1_000_000_000f
+            }
         }
     }
 
@@ -201,7 +216,7 @@ private fun prepareAppleTexture(source: Bitmap, blurred: Boolean, blurPasses: In
 private fun prepareKawarpTexture(source: Bitmap, blurPasses: Int): Bitmap {
     val size = KawarpBlurSize
     val scaled = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-    val pixels = IntArray(size * size)
+    var bufA = IntArray(size * size)
     try {
         Canvas(scaled).drawBitmap(
             source,
@@ -209,64 +224,69 @@ private fun prepareKawarpTexture(source: Bitmap, blurPasses: Int): Bitmap {
             RectF(0f, 0f, size.toFloat(), size.toFloat()),
             Paint(Paint.FILTER_BITMAP_FLAG),
         )
-        scaled.getPixels(pixels, 0, size, 0, 0, size, size)
+        scaled.getPixels(bufA, 0, size, 0, 0, size, size)
     } finally {
         if (!scaled.isRecycled) scaled.recycle()
     }
 
-    tintDarkAreas(pixels)
+    tintDarkAreas(bufA)
 
-    var input = pixels
-    var output = IntArray(pixels.size)
+    var bufB = IntArray(bufA.size)
     for (pass in 0 until blurPasses) {
         val offset = pass + 0.5f
         for (y in 0 until size) {
+            val rowOffset = y * size
+            val fyMinus = (y - offset).coerceIn(0f, (size - 1).toFloat())
+            val fyPlus = (y + offset).coerceIn(0f, (size - 1).toFloat())
             for (x in 0 until size) {
-                val a = sampleBilinear(input, size, x - offset, y - offset)
-                val b = sampleBilinear(input, size, x + offset, y - offset)
-                val c = sampleBilinear(input, size, x - offset, y + offset)
-                val d = sampleBilinear(input, size, x + offset, y + offset)
-                output[y * size + x] = averageFour(a, b, c, d)
+                val fxMinus = (x - offset).coerceIn(0f, (size - 1).toFloat())
+                val fxPlus = (x + offset).coerceIn(0f, (size - 1).toFloat())
+                val a = sampleBilinear(bufA, size, fxMinus, fyMinus)
+                val b = sampleBilinear(bufA, size, fxPlus, fyMinus)
+                val c = sampleBilinear(bufA, size, fxMinus, fyPlus)
+                val d = sampleBilinear(bufA, size, fxPlus, fyPlus)
+                bufB[rowOffset + x] = averageFour(a, b, c, d)
             }
         }
-        val swap = input
-        input = output
-        output = swap
+        val swap = bufA
+        bufA = bufB
+        bufB = swap
     }
 
-    val tileable = makeTileable(input, size)
+    val tileable = makeTileable(bufA, bufB, size)
     val result = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     result.setPixels(tileable, 0, size, 0, 0, size, size)
     return result
 }
 
 /**
- * 把模糊纹理做成可平铺：与自身平移半幅的副本按“离中心的距离”交叉淡化，
- * 使左右/上下边缘颜色一致，从而可以 REPEAT 采样实现真正的环绕流动。
+ * 把模糊纹理做成可平铺：复用双缓冲分别完成 X/Y 环绕交叉淡化，零额外大数组分配。
  */
-private fun makeTileable(pixels: IntArray, size: Int): IntArray {
+private fun makeTileable(src: IntArray, scratch: IntArray, size: Int): IntArray {
     val half = size / 2f
-    val xPass = IntArray(pixels.size)
+    val halfSize = size / 2f
+    val weights = FloatArray(size) { i ->
+        val distance = kotlin.math.abs(i + 0.5f - halfSize) / halfSize
+        smoothstepRange(0.35f, 1f, distance)
+    }
     for (y in 0 until size) {
+        val rowOffset = y * size
         for (x in 0 until size) {
-            val distance = kotlin.math.abs(x + 0.5f - size / 2f) / (size / 2f)
-            val weight = smoothstepRange(0.35f, 1f, distance)
-            val original = pixels[y * size + x]
-            val shifted = sampleWrapped(pixels, size, x + half, y.toFloat())
-            xPass[y * size + x] = blendColor(original, shifted, weight)
+            val original = src[rowOffset + x]
+            val shifted = sampleWrapped(src, size, x + half, y.toFloat())
+            scratch[rowOffset + x] = blendColor(original, shifted, weights[x])
         }
     }
-    val yPass = IntArray(pixels.size)
     for (y in 0 until size) {
+        val rowOffset = y * size
+        val weight = weights[y]
         for (x in 0 until size) {
-            val distance = kotlin.math.abs(y + 0.5f - size / 2f) / (size / 2f)
-            val weight = smoothstepRange(0.35f, 1f, distance)
-            val original = xPass[y * size + x]
-            val shifted = sampleWrapped(xPass, size, x.toFloat(), y + half)
-            yPass[y * size + x] = blendColor(original, shifted, weight)
+            val original = scratch[rowOffset + x]
+            val shifted = sampleWrapped(scratch, size, x.toFloat(), y + half)
+            src[rowOffset + x] = blendColor(original, shifted, weight)
         }
     }
-    return yPass
+    return src
 }
 
 private fun sampleWrapped(pixels: IntArray, size: Int, fx: Float, fy: Float): Int {
@@ -279,26 +299,32 @@ private fun sampleWrapped(pixels: IntArray, size: Int, fx: Float, fy: Float): In
     val y1 = (y0 + 1) % size
     val tx = x - x0
     val ty = y - y0
+    val invTx = 1f - tx
+    val invTy = 1f - ty
+    val w00 = invTx * invTy
+    val w10 = tx * invTy
+    val w01 = invTx * ty
+    val w11 = tx * ty
     val c00 = pixels[y0 * size + x0]
     val c10 = pixels[y0 * size + x1]
     val c01 = pixels[y1 * size + x0]
     val c11 = pixels[y1 * size + x1]
-    fun channel(shift: Int): Int {
-        val top = (c00 shr shift and 0xFF) * (1f - tx) + (c10 shr shift and 0xFF) * tx
-        val bottom = (c01 shr shift and 0xFF) * (1f - tx) + (c11 shr shift and 0xFF) * tx
-        return (top * (1f - ty) + bottom * ty).toInt().coerceIn(0, 255)
-    }
-    return (0xFF shl 24) or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
+    val r = ((c00 shr 16 and 0xFF) * w00 + (c10 shr 16 and 0xFF) * w10 +
+        (c01 shr 16 and 0xFF) * w01 + (c11 shr 16 and 0xFF) * w11).toInt().coerceIn(0, 255)
+    val g = ((c00 shr 8 and 0xFF) * w00 + (c10 shr 8 and 0xFF) * w10 +
+        (c01 shr 8 and 0xFF) * w01 + (c11 shr 8 and 0xFF) * w11).toInt().coerceIn(0, 255)
+    val b = ((c00 and 0xFF) * w00 + (c10 and 0xFF) * w10 +
+        (c01 and 0xFF) * w01 + (c11 and 0xFF) * w11).toInt().coerceIn(0, 255)
+    return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
 }
 
 private fun blendColor(a: Int, b: Int, weight: Float): Int {
     val w = weight.coerceIn(0f, 1f)
-    fun channel(shift: Int): Int {
-        val ca = (a shr shift and 0xFF)
-        val cb = (b shr shift and 0xFF)
-        return (ca * (1f - w) + cb * w).toInt().coerceIn(0, 255)
-    }
-    return (0xFF shl 24) or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
+    val invW = 1f - w
+    val r = ((a shr 16 and 0xFF) * invW + (b shr 16 and 0xFF) * w).toInt().coerceIn(0, 255)
+    val g = ((a shr 8 and 0xFF) * invW + (b shr 8 and 0xFF) * w).toInt().coerceIn(0, 255)
+    val bl = ((a and 0xFF) * invW + (b and 0xFF) * w).toInt().coerceIn(0, 255)
+    return (0xFF shl 24) or (r shl 16) or (g shl 8) or bl
 }
 
 private fun smoothstepRange(edge0: Float, edge1: Float, x: Float): Float {
@@ -335,22 +361,30 @@ private fun sampleBilinear(pixels: IntArray, size: Int, fx: Float, fy: Float): I
     val y1 = (y0 + 1).coerceAtMost(size - 1)
     val tx = x - x0
     val ty = y - y0
+    val invTx = 1f - tx
+    val invTy = 1f - ty
+    val w00 = invTx * invTy
+    val w10 = tx * invTy
+    val w01 = invTx * ty
+    val w11 = tx * ty
     val c00 = pixels[y0 * size + x0]
     val c10 = pixels[y0 * size + x1]
     val c01 = pixels[y1 * size + x0]
     val c11 = pixels[y1 * size + x1]
-    fun channel(shift: Int): Int {
-        val top = (c00 shr shift and 0xFF) * (1f - tx) + (c10 shr shift and 0xFF) * tx
-        val bottom = (c01 shr shift and 0xFF) * (1f - tx) + (c11 shr shift and 0xFF) * tx
-        return (top * (1f - ty) + bottom * ty).toInt().coerceIn(0, 255)
-    }
-    return (0xFF shl 24) or (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
+    val r = ((c00 shr 16 and 0xFF) * w00 + (c10 shr 16 and 0xFF) * w10 +
+        (c01 shr 16 and 0xFF) * w01 + (c11 shr 16 and 0xFF) * w11).toInt().coerceIn(0, 255)
+    val g = ((c00 shr 8 and 0xFF) * w00 + (c10 shr 8 and 0xFF) * w10 +
+        (c01 shr 8 and 0xFF) * w01 + (c11 shr 8 and 0xFF) * w11).toInt().coerceIn(0, 255)
+    val b = ((c00 and 0xFF) * w00 + (c10 and 0xFF) * w10 +
+        (c01 and 0xFF) * w01 + (c11 and 0xFF) * w11).toInt().coerceIn(0, 255)
+    return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
 }
 
 private fun averageFour(a: Int, b: Int, c: Int, d: Int): Int {
-    fun avg(shift: Int): Int =
-        (((a shr shift and 0xFF) + (b shr shift and 0xFF) + (c shr shift and 0xFF) + (d shr shift and 0xFF)) shr 2)
-    return (0xFF shl 24) or (avg(16) shl 16) or (avg(8) shl 8) or avg(0)
+    val r = ((a shr 16 and 0xFF) + (b shr 16 and 0xFF) + (c shr 16 and 0xFF) + (d shr 16 and 0xFF)) shr 2
+    val g = ((a shr 8 and 0xFF) + (b shr 8 and 0xFF) + (c shr 8 and 0xFF) + (d shr 8 and 0xFF)) shr 2
+    val bl = ((a and 0xFF) + (b and 0xFF) + (c and 0xFF) + (d and 0xFF)) shr 2
+    return (0xFF shl 24) or (r shl 16) or (g shl 8) or bl
 }
 
 private fun smoothstep01(x: Float): Float {

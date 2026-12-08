@@ -5,6 +5,9 @@ import com.exodidio.tune.netease.NeteaseStreamByteSource
 import java.io.Closeable
 import java.io.File
 import java.nio.ByteBuffer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 
 /**
  * Thin JNI boundary. FFmpeg owns both demuxing and decoding; Android only
@@ -172,12 +175,49 @@ internal class FfmpegDecoder : Closeable {
         }.getOrNull()
 
         fun analyzeStream(source: NeteaseStreamByteSource): TrackAnalysis? = runCatching {
-            nativeAnalyzeStream(source, source.directBuffer)?.let { result ->
+            nativeAnalyzeStream(source, source.directBuffer, 0L)?.let { result ->
                 if (result.size >= 2) TrackAnalysis(result[0], result[1]) else null
             }
         }.also {
             runCatching { source.close() }
         }.getOrNull()
+
+        /**
+         * 可随协程取消而立即中止的在线流响度分析：
+         * 协程被取消时同步置位 C++ `std::atomic<bool>` 取消标志并中断 `NeteaseStreamByteSource`。
+         */
+        suspend fun analyzeStreamCancellable(source: NeteaseStreamByteSource): TrackAnalysis? {
+            val flagHandle = nativeCreateAnalyzeCancelFlag()
+            val lock = Any()
+            var destroyed = false
+            val completionHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                if (cause != null) {
+                    synchronized(lock) {
+                        if (!destroyed && flagHandle != 0L) {
+                            nativeCancelAnalyze(flagHandle)
+                        }
+                    }
+                    runCatching { source.cancel() }
+                }
+            }
+            return try {
+                val result = nativeAnalyzeStream(source, source.directBuffer, flagHandle)
+                if (result != null && result.size >= 2) TrackAnalysis(result[0], result[1]) else null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                null
+            } finally {
+                completionHandle?.dispose()
+                synchronized(lock) {
+                    destroyed = true
+                    if (flagHandle != 0L) {
+                        nativeDestroyAnalyzeCancelFlag(flagHandle)
+                    }
+                }
+                runCatching { source.close() }
+            }
+        }
 
         @JvmStatic private external fun nativeCreate(): Long
         @JvmStatic private external fun nativeDestroy(handle: Long)
@@ -222,9 +262,13 @@ internal class FfmpegDecoder : Closeable {
             preloadedHasStatic: Boolean,
         )
         @JvmStatic private external fun nativeAnalyzeFd(fd: Int): FloatArray?
+        @JvmStatic private external fun nativeCreateAnalyzeCancelFlag(): Long
+        @JvmStatic private external fun nativeCancelAnalyze(flagHandle: Long)
+        @JvmStatic private external fun nativeDestroyAnalyzeCancelFlag(flagHandle: Long)
         @JvmStatic private external fun nativeAnalyzeStream(
             source: NeteaseStreamByteSource,
             directBuffer: ByteBuffer,
+            cancelFlagHandle: Long,
         ): FloatArray?
         @JvmStatic private external fun nativeSetFocusGain(handle: Long, gain: Float)
         @JvmStatic private external fun nativeClearPreloaded(handle: Long)

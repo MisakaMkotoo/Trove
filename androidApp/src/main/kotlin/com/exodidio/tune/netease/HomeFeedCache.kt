@@ -4,7 +4,6 @@ import android.content.Context
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
@@ -12,7 +11,6 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 @Serializable
 internal data class CachedHomeFeed(
@@ -29,17 +27,10 @@ internal data class CachedHomeFeed(
 internal object HomeFeedCache {
     private const val MaxBytes = 16L * 1024 * 1024
     private val zone = ZoneId.of("Asia/Shanghai")
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
+    private val json = com.exodidio.tune.serialization.TuneJson.EncodeDefaults
 
-    /** 账号隔离：登录态用 cookie 哈希，游客单独一份。 */
-    fun ownerKey(cookie: String?): String {
-        val identity = "v1|" + (cookie?.takeIf { it.isNotBlank() } ?: "guest")
-        return MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-    }
+    /** 账号隔离：按稳定 uid 分 key（cookie 轮换不换 key），游客单独一份。 */
+    fun ownerKey(accountUid: String?): String = NeteaseCacheIdentity.ownerKey(accountUid)
 
     /** 缓存是否仍"属于今天"：以每天 06:00 为日界。 */
     fun isFresh(fetchedAt: Long, now: Long): Boolean {

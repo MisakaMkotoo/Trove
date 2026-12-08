@@ -157,10 +157,10 @@ internal fun FullScreenPlayerBackground(
         val blurred = playerTheme == com.exodidio.tune.settings.PlayerTheme.Apple
         Box(modifier.background(dominantColor)) {
             if (isArtworkCrossfading) {
-                AppleBackdropLayer(outgoingArtwork ?: artwork, blurred, equalPowerOutgoing(crossfadeProgress), appleBackdrop)
-                AppleBackdropLayer(incomingArtwork ?: artwork, blurred, equalPowerIncoming(crossfadeProgress), appleBackdrop)
+                AppleBackdropLayer(outgoingArtwork ?: artwork, blurred, equalPowerOutgoing(crossfadeProgress), appleBackdrop, backdropActive)
+                AppleBackdropLayer(incomingArtwork ?: artwork, blurred, equalPowerIncoming(crossfadeProgress), appleBackdrop, backdropActive)
             } else {
-                AppleBackdropLayer(artwork, blurred, 1f, appleBackdrop)
+                AppleBackdropLayer(artwork, blurred, 1f, appleBackdrop, backdropActive)
             }
         }
         return
@@ -193,9 +193,17 @@ private fun AppleBackdropLayer(
     blurred: Boolean,
     alpha: Float,
     settings: com.exodidio.tune.player.AppleBackdropSettings,
+    animated: Boolean = true,
 ) {
     Box(Modifier.fillMaxSize().alpha(alpha.coerceIn(0f, 1f))) {
-        ApplePlayerBackdrop(artwork, Color.Transparent, Modifier.fillMaxSize(), blurred = blurred, settings = settings)
+        ApplePlayerBackdrop(
+            artwork = artwork,
+            fallback = Color.Transparent,
+            modifier = Modifier.fillMaxSize(),
+            blurred = blurred,
+            settings = settings,
+            animated = animated,
+        )
     }
 }
 

@@ -254,12 +254,14 @@ internal object NeteaseMediaHelper {
         context: Context,
         playlistId: String,
         songId: Long,
+        requireForegroundService: Boolean = true,
     ): Result<String> = withContext(Dispatchers.IO) {
+        com.exodidio.tune.settings.DownloadPreferences.awaitLoaded(context.applicationContext)
         val playlist = NeteaseRepository.playlistById(playlistId)
             ?: return@withContext Result.failure(IllegalStateException("歌单不存在"))
         val entry = playlist.entries.firstOrNull { it.songId == songId }
             ?: return@withContext Result.failure(IllegalStateException("歌曲不存在"))
-        NeteaseDownloadManager.enqueue(context, playlistId, entry).await()
+        NeteaseDownloadManager.enqueue(context, playlistId, entry, requireForegroundService).await()
     }
 
     suspend fun countPendingDownloads(context: Context, playlistId: String): Int =
@@ -302,6 +304,7 @@ internal object NeteaseMediaHelper {
             var done = 0
             var succeeded = 0
             try {
+                com.exodidio.tune.settings.DownloadPreferences.awaitLoaded(app)
                 val deferreds = pending.map { entry ->
                     entry to NeteaseDownloadManager.enqueue(app, playlistId, entry)
                 }

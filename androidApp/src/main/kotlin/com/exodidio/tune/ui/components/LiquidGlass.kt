@@ -38,11 +38,13 @@ import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.highlight.HighlightStyle
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
-import dev.chrisbanes.haze.HazeInputScale
+import androidx.compose.ui.graphics.isSpecified
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazePerformanceMode
 import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.HazeColorEffect
-import dev.chrisbanes.haze.blur.blurEffect
-import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.blur.hazeBlur
 
 /** 玻璃/控件描边宽度：从 1dp 降到约 1 物理像素级别。 */
 internal val GlassBorderWidth = 0.5.dp
@@ -167,14 +169,17 @@ fun Modifier.liquidGlassBackground(
     return if (hazeState == null) {
         background(fill)
     } else {
-        hazeEffect(hazeState) {
+        hazeBlur(
+            input = HazeInput.Sources(hazeState),
+            style = HazeBlurStyle {
+                blurRadius(hazeBlurRadius)
+                if (fill.isSpecified) {
+                    colorEffects(listOf(HazeColorEffect.tint(fill)))
+                }
+            },
             // Downsampling makes small glass surfaces look pixelated after upscaling.
-            inputScale = HazeInputScale.None
-            blurEffect {
-                blurRadius = hazeBlurRadius
-                colorEffects = listOf(HazeColorEffect.tint(fill))
-            }
-        }.background(fill)
+            performanceMode = HazePerformanceMode.Quality,
+        ).background(fill)
     }
 }
 

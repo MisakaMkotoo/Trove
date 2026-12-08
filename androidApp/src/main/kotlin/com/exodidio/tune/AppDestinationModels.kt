@@ -13,6 +13,7 @@ import com.exodidio.tune.player.ArtworkCrossfadeTransition
 import com.exodidio.tune.player.AppleBackdropSettings
 import com.exodidio.tune.player.DynamicBackdropSettings
 import com.exodidio.tune.player.EqualizerSettings
+import com.exodidio.tune.player.FunFeature
 import com.exodidio.tune.player.FunFeaturesSettings
 import com.exodidio.tune.player.NormalizationSettings
 import com.exodidio.tune.player.PlaybackQueueSnapshot
@@ -242,7 +243,7 @@ import com.exodidio.tune.ui.screens.TrackSortOption
     val onEqualizerProfileReset: (String) -> Unit = {},
     val onEqualizerProfileDelete: (String) -> Unit = {},
     val funFeatures: FunFeaturesSettings = FunFeaturesSettings(),
-    val onFunFeaturesChanged: (FunFeaturesSettings) -> Unit = {},
+    val onFunFeaturesChanged: (FunFeature, Boolean) -> Unit = { _, _ -> },
     val onExportBackup: () -> Unit = {},
     val onRestoreBackup: () -> Unit = {},
 )

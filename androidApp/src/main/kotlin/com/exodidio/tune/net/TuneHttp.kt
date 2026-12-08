@@ -4,16 +4,13 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetAddress
-import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
-import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -47,9 +44,9 @@ internal object TuneHttp {
     }
 
     private val apiDispatcher = dispatcher(4)
-    private val artworkDispatcher = dispatcher(2)
-    private val audioDispatcher = dispatcher(2)
-    private val sharedPool = ConnectionPool(10, 5, TimeUnit.MINUTES)
+    private val artworkDispatcher = dispatcher(8)
+    private val audioDispatcher = dispatcher(8)
+    private val sharedPool = ConnectionPool(16, 5, TimeUnit.MINUTES)
 
     /**
      * 优先 IPv4：部分网络通告了 IPv6 地址但上游不通，Android 默认优先 IPv6 会让
@@ -119,7 +116,7 @@ internal object TuneHttp {
             .build()
     }
 
-    /** 封面/图片下载：独立 2 并发，避免拖慢 API。 */
+    /** 封面/图片下载：独立 8 并发，避免拖慢 API 并在列表快速滑动时提升封面加载吞吐。 */
     fun artworkClient(
         connectTimeoutMs: Long = 10_000L,
         readTimeoutMs: Long = 15_000L,
@@ -129,7 +126,7 @@ internal object TuneHttp {
         .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
         .build()
 
-    /** 音频流（播放代理）：独立 2 并发，不与浏览请求互相挤占。 */
+    /** 音频流（播放代理）：独立 8 并发，不与浏览请求互相挤占。 */
     fun audioClient(
         connectTimeoutMs: Long = 10_000L,
         readTimeoutMs: Long = 15_000L,
@@ -166,14 +163,13 @@ internal object TuneHttp {
         val key = fingerprint.lowercase()
         val pinnedBase = pinnedClients.getOrPut(key) {
             val (context, manager) = buildPinnedTls(fingerprint)
-            val fallback = HttpsURLConnection.getDefaultHostnameVerifier()
             baseClient.newBuilder()
                 .sslSocketFactory(context.socketFactory, manager)
-                .hostnameVerifier { host, session ->
+                .hostnameVerifier { _, session ->
                     runCatching {
                         val leaf = session.peerCertificates.firstOrNull() as? X509Certificate
-                        leaf != null && fingerprintOf(leaf).equals(fingerprint, ignoreCase = true)
-                    }.getOrDefault(false) || fallback.verify(host, session)
+                        leaf != null && matchesCertificateFingerprint(leaf, fingerprint)
+                    }.getOrDefault(false)
                 }
                 .build()
         }
@@ -184,15 +180,14 @@ internal object TuneHttp {
             .build()
     }
 
-    private fun fingerprintOf(certificate: X509Certificate): String =
+    internal fun matchesCertificateFingerprint(certificate: X509Certificate, fingerprint: String): Boolean =
+        fingerprint.isNotBlank() && fingerprintOf(certificate).equals(fingerprint, ignoreCase = true)
+
+    internal fun fingerprintOf(certificate: X509Certificate): String =
         MessageDigest.getInstance("SHA-256").digest(certificate.encoded)
             .joinToString(":") { "%02X".format(it) }
 
-    private fun buildPinnedTls(fingerprint: String): Pair<SSLContext, X509TrustManager> {
-        val system = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
-            .apply { init(null as KeyStore?) }
-            .trustManagers.filterIsInstance<X509TrustManager>()
-            .first()
+    internal fun buildPinnedTls(fingerprint: String): Pair<SSLContext, X509TrustManager> {
         val manager = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
                 throw CertificateException("不接受客户端证书")
@@ -201,11 +196,12 @@ internal object TuneHttp {
             override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
                 val certs = chain ?: emptyArray()
                 val leaf = certs.firstOrNull() ?: throw CertificateException("证书链为空")
-                if (fingerprintOf(leaf).equals(fingerprint, ignoreCase = true)) return
-                system.checkServerTrusted(certs, authType)
+                if (!matchesCertificateFingerprint(leaf, fingerprint)) {
+                    throw CertificateException("服务端证书指纹不匹配")
+                }
             }
 
-            override fun getAcceptedIssuers(): Array<X509Certificate> = system.acceptedIssuers
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
         }
         val context = SSLContext.getInstance("TLS").apply {
             init(null, arrayOf(manager), SecureRandom())

@@ -6,15 +6,12 @@ import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.unit.dp
 import com.exodidio.tune.ui.theme.TuneColors
 import com.kyant.backdrop.highlight.HighlightStyle
-import dev.chrisbanes.haze.ExperimentalHazeApi
-import dev.chrisbanes.haze.HazeEffectNode
-import dev.chrisbanes.haze.HazeInputScale
+import dev.chrisbanes.haze.HazePerformanceMode
 import dev.chrisbanes.haze.HazeState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-@OptIn(ExperimentalHazeApi::class)
 class LiquidGlassTest {
     @Test
     fun backdropKeepsFullInputResolution() {
@@ -37,15 +34,20 @@ class LiquidGlassTest {
             success = Color.Unspecified,
             navigationActive = Color.Unspecified,
         )
-        val nodes = Modifier.liquidGlassBackground(HazeState(), colors)
-            .foldIn(emptyList<HazeEffectNode>()) { nodes, element ->
-                val node = (element as? ModifierNodeElement<*>)?.create()
-                if (node is HazeEffectNode) nodes + node else nodes
+        val elements = Modifier.liquidGlassBackground(HazeState(), colors)
+            .foldIn(emptyList<ModifierNodeElement<*>>()) { acc, element ->
+                if (element is ModifierNodeElement<*>) acc + element else acc
             }
-        val effect = nodes.single()
-        // Apply the modifier's real configuration without attaching an Android renderer.
-        effect.block!!.invoke(effect)
-        assertEquals(HazeInputScale.None, effect.inputScale)
+        val blurConfig = elements
+            .flatMap { it.inspectableElements.toList() }
+            .firstOrNull { it.name == "style" }
+            ?.value
+            ?: error("Expected typed hazeBlur style element")
+        val performanceMode = blurConfig.javaClass
+            .getDeclaredField("performanceMode")
+            .apply { isAccessible = true }
+            .get(blurConfig)
+        assertEquals(HazePerformanceMode.Quality, performanceMode)
     }
 
     @Test

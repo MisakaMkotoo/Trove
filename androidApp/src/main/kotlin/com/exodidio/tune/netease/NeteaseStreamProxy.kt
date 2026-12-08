@@ -24,13 +24,17 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantLock
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
 import kotlin.concurrent.withLock
+import kotlin.concurrent.write
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -107,8 +111,26 @@ internal object NeteaseStreamProxy {
     @Volatile private var cacheDirPath: String? = null
     @Volatile private var databaseProvider: StandaloneDatabaseProvider? = null
     @Volatile private var upstreamRefresher: ((Long, (() -> Unit) -> Unit) -> String?)? = null
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val fallbackScope: CoroutineScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
+    @Volatile private var boundScope: CoroutineScope? = null
+    private val ioScope: CoroutineScope
+        get() = boundScope ?: fallbackScope
     private val initMutex = Mutex()
+    private val cacheStateLock = ReentrantReadWriteLock()
+    private val leaseController = StreamCacheLeaseController()
+
+    internal fun bindScope(scope: CoroutineScope) {
+        boundScope = scope
+    }
+
+    suspend fun shutdown() {
+        initMutex.withLock {
+            cacheStateLock.write {
+                leaseController.clear()
+                closeCacheLocked()
+            }
+        }
+    }
     private val upstreamClient: OkHttpClient by lazy {
         TuneHttp.audioClient(
             connectTimeoutMs = UpstreamConnectTimeoutMs,
@@ -139,9 +161,24 @@ internal object NeteaseStreamProxy {
     /** 播放准备等真正需要读取缓存时等待就绪；重复调用幂等。 */
     suspend fun awaitReady() {
         val app = appContext ?: return
-        if (cache != null) return
+        val needsInit = cache == null || (leaseController.pendingLimitMb != null && leaseController.activeCount == 0)
+        if (!needsInit) return
         initMutex.withLock {
-            if (cache == null) openCacheLocked(app, sizeLimitMb(app))
+            if (cache == null) {
+                val targetMb = leaseController.consumePendingIfIdle() ?: sizeLimitMb(app)
+                cacheStateLock.write {
+                    openCacheLocked(app, targetMb)
+                }
+            } else {
+                val targetMb = leaseController.consumePendingIfIdle()
+                if (targetMb != null) {
+                    cacheStateLock.write {
+                        if (leaseController.requestResize(targetMb)) {
+                            openCacheLocked(app, targetMb)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -200,71 +237,94 @@ internal object NeteaseStreamProxy {
         }
     }
 
-    fun openByteSource(songId: Long): NeteaseStreamByteSource {
-        val currentCache = cache ?: error("cache not initialized")
-        val initialUpstream = upstreamUrls[songId] ?: upstreamRefresher?.invoke(songId) {}
-        val hasCachedSpans = hasCache(songId)
-        if (initialUpstream.isNullOrBlank() && !hasCachedSpans) {
-            error("no upstream url")
-        }
-        val allowCache = cacheable[songId] != false
-        val knownExpected = expectedBytes[songId]?.takeIf { it > 0L }
-        val knownTotal = totalBytes[songId]?.takeIf { it > 0L }
-            ?: knownExpected
-            ?: persistedCacheLength(songId).takeIf { it > 0L }
-        return NeteaseStreamByteSource(
-            songId = songId,
-            allowCache = allowCache,
-            initialUpstream = initialUpstream.orEmpty(),
-            knownExpectedBytes = knownExpected,
-            knownTotalBytes = knownTotal,
-            upstreamRefresher = upstreamRefresher,
-            chunkSourceFactory = { onCallChanged, isCancelled ->
-                val upstreamFactory = DataSource.Factory {
-                    OkHttpStreamDataSource(
-                        httpClient = upstreamClient,
-                        userAgent = USER_AGENT,
-                        onCallChanged = onCallChanged,
-                        isCancelled = isCancelled,
-                    )
+    fun openByteSource(songId: Long, allowCacheOverride: Boolean = true): NeteaseStreamByteSource {
+        return cacheStateLock.read {
+            leaseController.acquire {
+                val currentCache = cache ?: error("cache not initialized")
+                // 不要在调用方线程（通常是持有播放命令锁的准备阶段）同步等直链刷新：
+                // 没有直链但已有缓存时先读缓存，缓存边界处由读取线程自行刷新；两者都没有则交给上层延后处理。
+                val initialUpstream = upstreamUrls[songId]
+                val hasCachedSpans = hasCache(songId)
+                if (initialUpstream.isNullOrBlank() && !hasCachedSpans) {
+                    error("no upstream url")
                 }
-                val readWriteSource = if (allowCache) {
-                    CacheDataSource.Factory()
-                        .setCache(currentCache)
-                        .setUpstreamDataSourceFactory(upstreamFactory)
-                        .setCacheWriteDataSinkFactory(CacheDataSink.Factory().setCache(currentCache))
-                        .createDataSource()
-                } else {
-                    upstreamFactory.createDataSource()
-                }
-                val probeSource = if (allowCache) {
-                    CacheDataSource.Factory()
-                        .setCache(currentCache)
-                        .setUpstreamDataSourceFactory(upstreamFactory)
-                        .setCacheWriteDataSinkFactory(null)
-                        .createDataSource()
-                } else {
-                    upstreamFactory.createDataSource()
-                }
-                Media3StreamChunkSource(
+                // 单曲循环的预加载与当前播放是同一个 cache key：只读不写，避免两个 writer 抢同一 span。
+                val allowCache = allowCacheOverride && cacheable[songId] != false
+                val knownExpected = expectedBytes[songId]?.takeIf { it > 0L }
+                val knownTotal = totalBytes[songId]?.takeIf { it > 0L }
+                    ?: knownExpected
+                    ?: persistedCacheLength(songId).takeIf { it > 0L }
+                NeteaseStreamByteSource(
                     songId = songId,
-                    cacheKey = keyFor(songId),
-                    readWriteDataSource = readWriteSource,
-                    probeDataSource = probeSource,
+                    allowCache = allowCache,
+                    initialUpstream = initialUpstream.orEmpty(),
+                    knownExpectedBytes = knownExpected,
+                    knownTotalBytes = knownTotal,
+                    upstreamRefresher = upstreamRefresher,
+                    chunkSourceFactory = { onCallChanged, isCancelled ->
+                        val upstreamFactory = DataSource.Factory {
+                            OkHttpStreamDataSource(
+                                httpClient = upstreamClient,
+                                userAgent = USER_AGENT,
+                                onCallChanged = onCallChanged,
+                                isCancelled = isCancelled,
+                            )
+                        }
+                        val readWriteSource = if (allowCache) {
+                            CacheDataSource.Factory()
+                                .setCache(currentCache)
+                                .setUpstreamDataSourceFactory(upstreamFactory)
+                                .setCacheWriteDataSinkFactory(CacheDataSink.Factory().setCache(currentCache))
+                                .createDataSource()
+                        } else {
+                            upstreamFactory.createDataSource()
+                        }
+                        val probeSource = if (allowCache) {
+                            CacheDataSource.Factory()
+                                .setCache(currentCache)
+                                .setUpstreamDataSourceFactory(upstreamFactory)
+                                .setCacheWriteDataSinkFactory(null)
+                                .createDataSource()
+                        } else {
+                            upstreamFactory.createDataSource()
+                        }
+                        Media3StreamChunkSource(
+                            songId = songId,
+                            cacheKey = keyFor(songId),
+                            readWriteDataSource = readWriteSource,
+                            probeDataSource = probeSource,
+                        )
+                    },
+                    onEvictCache = { id -> evictCacheSpans(id) },
+                    onResolvedTotal = { id, resolved -> if (allowCache) totalBytes[id] = resolved },
+                    onMarkIncomplete = { id -> recordMapTimestamp(incompleteStreams, id) },
+                    onStreamError = { id ->
+                        recordMapTimestamp(upstreamErrors, id)
+                        recordMapTimestamp(incompleteStreams, id)
+                    },
+                    onStreamComplete = { id ->
+                        incompleteStreams.remove(id)
+                        upstreamErrors.remove(id)
+                    },
+                    onClosed = { onByteSourceClosed() },
                 )
-            },
-            onEvictCache = { id -> evictCacheSpans(id) },
-            onResolvedTotal = { id, resolved -> if (allowCache) totalBytes[id] = resolved },
-            onMarkIncomplete = { id -> recordMapTimestamp(incompleteStreams, id) },
-            onStreamError = { id ->
-                recordMapTimestamp(upstreamErrors, id)
-                recordMapTimestamp(incompleteStreams, id)
-            },
-            onStreamComplete = { id ->
-                incompleteStreams.remove(id)
-                upstreamErrors.remove(id)
-            },
-        )
+            }
+        }
+    }
+
+    private fun onByteSourceClosed() {
+        val pendingMb = leaseController.release() ?: return
+        ioScope.launch {
+            val app = appContext ?: return@launch
+            initMutex.withLock {
+                val targetMb = leaseController.consumePendingIfIdle() ?: pendingMb
+                cacheStateLock.write {
+                    if (leaseController.requestResize(targetMb)) {
+                        openCacheLocked(app, targetMb)
+                    }
+                }
+            }
+        }
     }
 
     private fun recordMapTimestamp(target: ConcurrentHashMap<Long, Long>, songId: Long) {
@@ -433,10 +493,19 @@ internal object NeteaseStreamProxy {
             .getInt(KEY_SIZE_MB, DEFAULT_SIZE_MB).coerceIn(100, 8192)
 
     suspend fun setSizeLimitMb(context: Context, sizeMb: Int) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putInt(KEY_SIZE_MB, sizeMb.coerceIn(100, 8192)).apply()
+        val clamped = sizeMb.coerceIn(100, 8192)
+        withContext(Dispatchers.IO) {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putInt(KEY_SIZE_MB, clamped).apply()
+        }
         val app = appContext ?: return
-        initMutex.withLock { openCacheLocked(app, sizeMb) }
+        initMutex.withLock {
+            cacheStateLock.write {
+                if (leaseController.requestResize(clamped)) {
+                    openCacheLocked(app, clamped)
+                }
+            }
+        }
     }
 
     fun clearCache() {
@@ -456,6 +525,62 @@ internal object NeteaseStreamProxy {
     }
 
     private fun keyFor(songId: Long): String = "netease-$songId"
+}
+
+/**
+ * 追踪当前正在使用的 [NeteaseStreamByteSource] 租约，确保调整流缓存上限时
+ * 不在播放/预加载读取期间直接释放 `SimpleCache`，而是等最后一个租约关闭后再安全重建。
+ */
+internal class StreamCacheLeaseController {
+    private val lock = Any()
+    private var activeLeases = 0
+    private var pendingSizeLimitMb: Int? = null
+
+    val activeCount: Int
+        get() = synchronized(lock) { activeLeases }
+
+    val pendingLimitMb: Int?
+        get() = synchronized(lock) { pendingSizeLimitMb }
+
+    fun <T> acquire(block: () -> T): T = synchronized(lock) {
+        activeLeases += 1
+        try {
+            block()
+        } catch (error: Throwable) {
+            activeLeases = (activeLeases - 1).coerceAtLeast(0)
+            throw error
+        }
+    }
+
+    fun release(): Int? = synchronized(lock) {
+        if (activeLeases > 0) {
+            activeLeases -= 1
+        }
+        if (activeLeases == 0) {
+            pendingSizeLimitMb?.also { pendingSizeLimitMb = null }
+        } else {
+            null
+        }
+    }
+
+    fun requestResize(sizeMb: Int): Boolean = synchronized(lock) {
+        if (activeLeases > 0) {
+            pendingSizeLimitMb = sizeMb
+            false
+        } else {
+            pendingSizeLimitMb = null
+            true
+        }
+    }
+
+    fun consumePendingIfIdle(): Int? = synchronized(lock) {
+        if (activeLeases == 0) pendingSizeLimitMb?.also { pendingSizeLimitMb = null } else null
+    }
+
+    fun clear() = synchronized(lock) {
+        activeLeases = 0
+        pendingSizeLimitMb = null
+    }
 }
 
 internal interface StreamChunkSource {
@@ -524,6 +649,7 @@ internal class NeteaseStreamByteSource(
     private val onStreamComplete: (Long) -> Unit = {},
     private val retryDelayMs: Long = NeteaseStreamProxy.UpstreamRetryDelayMs,
     private val maxAttempts: Int = NeteaseStreamProxy.UpstreamMaxAttempts,
+    private val onClosed: () -> Unit = {},
 ) {
     companion object {
         internal const val BUFFER_SIZE = 64 * 1024
@@ -542,6 +668,7 @@ internal class NeteaseStreamByteSource(
     val directBuffer: ByteBuffer = ByteBuffer.allocateDirect(BUFFER_SIZE)
     private val scratch = ByteArray(BUFFER_SIZE)
     private val cancelled = AtomicBoolean(false)
+    private val closed = AtomicBoolean(false)
     private val latestSeekGeneration = AtomicLong(0L)
     private val currentReadGeneration = AtomicLong(0L)
     private val inSeekGeneration = AtomicLong(-1L)
@@ -549,12 +676,15 @@ internal class NeteaseStreamByteSource(
     private val retryWakeCondition = retryWakeLock.newCondition()
     @Volatile private var activeCall: Call? = null
     @Volatile private var activeRefreshCancel: (() -> Unit)? = null
+    // 线程契约：read/open/seek 只由解码线程通过 AVIO 回调调用（seek 前原生会等读线程让出）；
+    // 命令线程只允许进入 abortReadForSeek/cancel/beginSeek/endSeek，它们只碰原子量与 retryWakeLock。
+    // close 仅在原生 join 解码线程后调用。因此下面的普通字段不需要额外加锁。
     private var upstream: String = initialUpstream
     private var chunkSource: StreamChunkSource? = null
     private var position: Long = 0L
     private var total: Long = knownTotalBytes ?: C.LENGTH_UNSET.toLong()
     private var cacheEvictedThisSession = false
-    private var pendingProbeFetch = false
+    @Volatile private var pendingProbeFetch = false
     private val pageCache = object : LinkedHashMap<Long, ByteArray>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>?): Boolean =
             size > MAX_SEEK_PAGES
@@ -751,6 +881,9 @@ internal class NeteaseStreamByteSource(
         cancel()
         closeCurrentDataSource()
         pageCache.clear()
+        if (closed.compareAndSet(false, true)) {
+            onClosed()
+        }
     }
 
     private fun resolveTotalSize(readGeneration: Long): Long {

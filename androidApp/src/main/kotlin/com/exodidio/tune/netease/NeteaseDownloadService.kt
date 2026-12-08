@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
 import com.exodidio.tune.MainActivity
 import com.exodidio.tune.R
@@ -26,6 +27,12 @@ class NeteaseDownloadService : Service() {
     private var observerJob: Job? = null
     private lateinit var notifications: NotificationManager
     private var lastNotifyAtMs = 0L
+    /** 息屏时保持 CPU 运行，避免下载/写盘被挂起；服务结束即释放。 */
+    private val wakeLock: PowerManager.WakeLock by lazy {
+        (getSystemService(POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "tune:downloads")
+            .apply { setReferenceCounted(false) }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -42,6 +49,7 @@ class NeteaseDownloadService : Service() {
         when (intent?.action) {
             ACTION_CANCEL_ALL -> {
                 NeteaseDownloadManager.cancelAll()
+                releaseWakeLock()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
@@ -57,6 +65,7 @@ class NeteaseDownloadService : Service() {
                         indeterminate = true,
                     ),
                 )
+                acquireWakeLock()
                 ensureObserving()
             }
         }
@@ -81,6 +90,7 @@ class NeteaseDownloadService : Service() {
                             it.status == DownloadTaskStatus.Queued || it.status == DownloadTaskStatus.Downloading
                         }
                         if (!latestActive) {
+                            releaseWakeLock()
                             stopForeground(STOP_FOREGROUND_REMOVE)
                             stopSelf()
                         }
@@ -89,6 +99,7 @@ class NeteaseDownloadService : Service() {
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastNotifyAtMs < 350L) return@collect
                     lastNotifyAtMs = now
+                    acquireWakeLock()
                     val total = (completed + active.size).coerceAtLeast(1)
                     val currentIndex = (completed + 1).coerceAtMost(total)
                     val downloading = active.firstOrNull { it.status == DownloadTaskStatus.Downloading } ?: active.first()
@@ -149,8 +160,17 @@ class NeteaseDownloadService : Service() {
     }
 
     override fun onDestroy() {
+        releaseWakeLock()
         scope.cancel()
         super.onDestroy()
+    }
+
+    private fun acquireWakeLock() {
+        runCatching { wakeLock.acquire(WakeLockTimeoutMs) }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching { if (wakeLock.isHeld) wakeLock.release() }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -160,5 +180,7 @@ class NeteaseDownloadService : Service() {
         const val ACTION_CANCEL_ALL = "com.exodidio.tune.netease.DOWNLOAD_CANCEL_ALL"
         private const val CHANNEL_ID = "netease_downloads"
         private const val NOTIFICATION_ID = 4320
+        /** 30 分钟安全超时，活跃任务期间会被刷新。 */
+        private const val WakeLockTimeoutMs = 30L * 60_000L
     }
 }

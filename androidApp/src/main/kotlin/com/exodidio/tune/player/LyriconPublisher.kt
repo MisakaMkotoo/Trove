@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import com.exodidio.tune.ui.navigation.PlayerLyricLine
+import com.exodidio.tune.ui.navigation.endMs
+import com.exodidio.tune.ui.navigation.startMs
 import io.github.proify.lyricon.lyric.model.LyricWord
 import io.github.proify.lyricon.lyric.model.RichLyricLine
 import io.github.proify.lyricon.lyric.model.Song
@@ -125,12 +127,12 @@ internal class LyriconPublisher(context: Context) {
         val timed = lyrics
             .filter { !it.isCountdown }
             .mapNotNull { line ->
-                val begin = line.timestampSeconds?.let { (it * 1_000f).toLong() } ?: return@mapNotNull null
+                val begin = line.startMs() ?: return@mapNotNull null
                 line.primary.trim().takeIf { it.isNotEmpty() }?.let { text -> Triple(begin, text, line) }
             }
             .sortedBy { it.first }
         return timed.mapIndexed { index, (begin, text, line) ->
-            val explicitEnd = line.endTimestampSeconds?.let { (it * 1_000f).toLong() }
+            val explicitEnd = line.endMs()
             val nextBegin = timed.getOrNull(index + 1)?.first
             val end = explicitEnd?.takeIf { it > begin }
                 ?: nextBegin?.takeIf { it > begin }

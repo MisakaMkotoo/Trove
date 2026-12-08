@@ -28,5 +28,5 @@ jobs:
           heap-size: 256M
           disable-animations: true
           emulator-options: -no-snapshot -no-audio -no-boot-anim -no-window -gpu swiftshader_indirect
-          script: ./gradlew :androidApp:connectedDevDebugAndroidTest --no-daemon
+          script: ./gradlew :androidApp:connectedProdDebugAndroidTest --no-daemon
 

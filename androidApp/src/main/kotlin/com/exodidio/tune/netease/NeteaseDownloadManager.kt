@@ -43,6 +43,7 @@ internal data class DownloadTaskState(
     val bytesLoaded: Long = 0L,
     val totalBytes: Long = 0L,
     val error: String? = null,
+    val requireForegroundService: Boolean = true,
 ) {
     val progress: Float?
         get() = totalBytes.takeIf { it > 0L }
@@ -57,8 +58,19 @@ internal data class DownloadTaskState(
  */
 internal object NeteaseDownloadManager {
     private const val TAG = "NeteaseDownloadMgr"
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val fallbackScope: CoroutineScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
+    @Volatile private var boundScope: CoroutineScope? = null
+    private val ioScope: CoroutineScope
+        get() = boundScope ?: fallbackScope
     private val transferSlots = Semaphore(2)
+
+    internal fun bindScope(scope: CoroutineScope?) {
+        boundScope = scope
+    }
+
+    fun shutdown() {
+        cancelAll()
+    }
 
     private val _tasks = MutableStateFlow<Map<Long, DownloadTaskState>>(emptyMap())
     val tasks: StateFlow<Map<Long, DownloadTaskState>> = _tasks.asStateFlow()
@@ -73,17 +85,25 @@ internal object NeteaseDownloadManager {
         context: Context,
         playlistId: String,
         entry: NeteaseEntryRecord,
+        requireForegroundService: Boolean = true,
     ): CompletableDeferred<Result<String>> {
+        val app = context.applicationContext
         val existingTask = _tasks.value[entry.songId]
         val existingDeferred = activeDeferreds[entry.songId]
         if (existingTask != null &&
             (existingTask.status == DownloadTaskStatus.Queued || existingTask.status == DownloadTaskStatus.Downloading) &&
             existingDeferred != null
         ) {
+            if (requireForegroundService && !existingTask.requireForegroundService) {
+                startForegroundDownloadService(app)
+                _tasks.update { map ->
+                    val cur = map[entry.songId] ?: return@update map
+                    map + (entry.songId to cur.copy(requireForegroundService = true))
+                }
+            }
             return existingDeferred
         }
 
-        val app = context.applicationContext
         val deferred = CompletableDeferred<Result<String>>()
         activeDeferreds[entry.songId] = deferred
 
@@ -95,12 +115,43 @@ internal object NeteaseDownloadManager {
                 entry = entry,
                 quality = snapshot.quality,
                 status = DownloadTaskStatus.Queued,
+                requireForegroundService = requireForegroundService,
             ))
         }
-        startForegroundDownloadService(app)
+        if (requireForegroundService) {
+            val fgsStarted = startForegroundDownloadService(app)
+            if (!fgsStarted) {
+                // Android 12+ 后台限制：需要前台服务保活的用户主动下载被拒绝时直接标失败。
+                val error = IllegalStateException("系统拒绝启动下载前台服务")
+                _tasks.update { map ->
+                    val prev = map[entry.songId] ?: DownloadTaskState(
+                        songId = entry.songId,
+                        playlistId = playlistId,
+                        entry = entry,
+                        quality = snapshot.quality,
+                        requireForegroundService = true,
+                    )
+                    map + (entry.songId to prev.copy(
+                        status = DownloadTaskStatus.Failed,
+                        error = error.message,
+                    ))
+                }
+                activeDeferreds.remove(entry.songId)?.complete(Result.failure(error))
+                return deferred
+            }
+        }
 
         val job = ioScope.launch {
             val result = try {
+                val loadedPrefs = DownloadPreferences.awaitLoaded(app)
+                _tasks.update { map ->
+                    val cur = map[entry.songId] ?: return@update map
+                    if (cur.status == DownloadTaskStatus.Queued && cur.quality != loadedPrefs.quality) {
+                        map + (entry.songId to cur.copy(quality = loadedPrefs.quality))
+                    } else {
+                        map
+                    }
+                }
                 transferSlots.withPermit {
                     performDownload(app, playlistId, entry)
                 }
@@ -129,6 +180,7 @@ internal object NeteaseDownloadManager {
                             playlistId = playlistId,
                             entry = entry,
                             quality = snapshot.quality,
+                            requireForegroundService = requireForegroundService,
                         )
                         map + (entry.songId to prev.copy(
                             status = DownloadTaskStatus.Failed,
@@ -167,7 +219,7 @@ internal object NeteaseDownloadManager {
 
     fun retry(context: Context, songId: Long) {
         val failed = _tasks.value[songId] ?: return
-        enqueue(context, failed.playlistId, failed.entry)
+        enqueue(context, failed.playlistId, failed.entry, failed.requireForegroundService)
     }
 
     fun clearFailed() {
@@ -183,15 +235,14 @@ internal object NeteaseDownloadManager {
         _sessionCompleted.value = 0
     }
 
-    private fun startForegroundDownloadService(app: Context) {
+    private fun startForegroundDownloadService(app: Context): Boolean =
         runCatching {
             app.startForegroundService(
                 Intent(app, NeteaseDownloadService::class.java).setAction(NeteaseDownloadService.ACTION_START),
             )
         }.onFailure { err ->
             Log.w(TAG, "Unable to start NeteaseDownloadService: ${err.message}")
-        }
-    }
+        }.isSuccess
 
     private suspend fun performDownload(
         app: Context,
@@ -287,9 +338,10 @@ internal object NeteaseDownloadManager {
                         ?.takeIf { it.exists() && it.canWrite() }
                         ?: error("所选下载文件夹不可写，请重新选择")
                     val safeName = sanitizeSafFilename("${entry.artists} - ${entry.title} (${entry.songId}).$ext")
-                    tree.findFile(safeName)?.delete()
-                    val doc = tree.createFile(mimeTypeForExtension(ext), safeName)
-                        ?: error("无法在目标文件夹创建文件")
+                    val tempName = "$safeName.part"
+                    tree.findFile(tempName)?.delete()
+                    val tempDoc = tree.createFile("application/octet-stream", tempName)
+                        ?: error("无法在目标文件夹创建临时文件")
                     try {
                         val written = NeteaseClient.downloadToOutput(
                             url = full.url,
@@ -297,14 +349,33 @@ internal object NeteaseDownloadManager {
                             expectedBytes = full.sizeBytes,
                             onProgress = onProgress,
                         ) {
-                            app.contentResolver.openOutputStream(doc.uri, "w")
+                            app.contentResolver.openOutputStream(tempDoc.uri, "w")
                                 ?: error("无法写入目标文件夹")
                         }.getOrThrow()
-                        resolvedAudioPath = doc.uri.toString()
+                        tree.findFile(safeName)?.delete()
+                        val finalDoc = if (tempDoc.renameTo(safeName)) {
+                            tempDoc
+                        } else {
+                            val targetDoc = tree.createFile(mimeTypeForExtension(ext), safeName)
+                                ?: error("无法在目标文件夹创建目标文件")
+                            try {
+                                val inStream = app.contentResolver.openInputStream(tempDoc.uri)
+                                    ?: error("无法读取临时下载文件")
+                                val outStream = app.contentResolver.openOutputStream(targetDoc.uri, "w")
+                                    ?: error("无法写入目标文件夹")
+                                inStream.use { input -> outStream.use { output -> input.copyTo(output) } }
+                                runCatching { tempDoc.delete() }
+                                targetDoc
+                            } catch (copyErr: Throwable) {
+                                withContext(NonCancellable) { runCatching { targetDoc.delete() } }
+                                throw copyErr
+                            }
+                        }
+                        resolvedAudioPath = finalDoc.uri.toString()
                         resolvedExtension = ext
-                        resolvedFileSize = doc.length().takeIf { it > 0L } ?: written
+                        resolvedFileSize = finalDoc.length().takeIf { it > 0L } ?: written
                     } catch (err: Throwable) {
-                        withContext(NonCancellable) { runCatching { doc.delete() } }
+                        withContext(NonCancellable) { runCatching { tempDoc.delete() } }
                         throw err
                     }
                 }

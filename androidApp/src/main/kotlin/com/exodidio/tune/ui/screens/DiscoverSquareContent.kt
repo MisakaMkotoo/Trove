@@ -127,9 +127,7 @@ internal fun DiscoverSquareContent(
     LaunchedEffect(Unit) {
         NeteaseRepository.selectSquareTab(state.activeTab)
     }
-    LaunchedEffect(loggedIn) {
-        if (loggedIn) NeteaseRepository.loadMine()
-    }
+    // “我的”数据只在打开资料库时刷新，广场页不再触发。
 
     val nearEnd by remember(listState, state.activeTab) {
         derivedStateOf {

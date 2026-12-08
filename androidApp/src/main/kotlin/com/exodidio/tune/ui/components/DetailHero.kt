@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
 import com.exodidio.tune.ui.navigation.LocalCardInspectHost
+import com.exodidio.tune.ui.navigation.LocalPageEnterCompleted
 import com.exodidio.tune.ui.navigation.zoomSharedContainer
 import kotlinx.coroutines.delay
 import com.exodidio.tune.ui.navigation.artworkCardInspectGesture
@@ -186,6 +187,7 @@ fun DetailHero(
 ) {
     val colors = LocalTuneColors.current
     val bitmap = rememberArtworkThumbnail(artworkPath, targetPx = 480)
+    val pageEnterCompleted = LocalPageEnterCompleted.current
     val animatedCover = rememberIsAnimatedWebpArtwork(artworkPath)
     // 封面替换做成交叉淡化：旧图垫底，新图淡入（约 220ms），完成后再释放旧图。
     // 旧图与"它属于哪个实体"绑定：组合被复用到另一个歌单/专辑时，组合期就判定不能复用旧图，
@@ -194,9 +196,6 @@ fun DetailHero(
     val previousBitmap = retainedArtwork
         ?.takeIf { (retainedIdentity, _) -> retainedIdentity == identity }
         ?.second
-    LaunchedEffect(bitmap, identity) {
-        if (bitmap != null) retainedArtwork = identity to bitmap
-    }
     val coverSourceKey = when {
         artworkContent != null -> null
         bitmap != null -> "file:${artworkPath.orEmpty()}"
@@ -206,10 +205,13 @@ fun DetailHero(
     val coverFade = remember(identity, coverSourceKey) {
         Animatable(if (previousBitmap == null) 1f else 0f)
     }
-    LaunchedEffect(coverSourceKey) {
+    LaunchedEffect(coverSourceKey, identity) {
         if (coverSourceKey != null && coverFade.value < 0.999f) {
             coverFade.animateTo(1f, animationSpec = tween(220, easing = FastOutSlowInEasing))
         }
+        // 旧图必须当完垫底再换：新图淡入期间撤掉旧图会露出底色，表现为"中间闪一下"。
+        val current = bitmap
+        if (current != null) retainedArtwork = identity to current
     }
     val artworkCorner = if (artworkShape == DetailHeroArtworkShape.Circle) 999.dp else TuneRadii.LargeArtwork
     // 与卡片封面同一比例圆角：两端形状相同，纯缩放即可重合。
@@ -248,9 +250,13 @@ fun DetailHero(
                     .zoomSharedContainer(
                         zoomKey,
                         clipShape = artworkClip,
-                        // 目标端：进入时快速淡入，离开时等缩回结束再淡出。
+                        // 目标端：完整进入后退场等缩回结束再淡出；被打断的进入则立即快速淡出。
                         enter = fadeIn(animationSpec = tween(durationMillis = 120)),
-                        exit = fadeOut(animationSpec = tween(durationMillis = 60, delayMillis = 300)),
+                        exit = if (pageEnterCompleted) {
+                            fadeOut(animationSpec = tween(durationMillis = 60, delayMillis = 300))
+                        } else {
+                            fadeOut(animationSpec = tween(durationMillis = 90))
+                        },
                     )
                     .onGloballyPositioned { coords ->
                         artworkBoundsInRoot = coords.boundsInRoot()

@@ -16,11 +16,11 @@ import android.media.MediaMetadata
 import android.media.session.PlaybackState as AndroidMediaPlaybackState
 import android.os.Build
 import android.util.Log
+import android.util.LruCache
 import com.exodidio.tune.MainActivity
 import com.exodidio.tune.R
 import com.exodidio.tune.lyrics.SystemLyricMode
 import com.exodidio.tune.netease.NeteaseRepository
-import com.exodidio.tune.sync.AndroidSyncRuntime
 import com.exodidio.tune.ui.navigation.PlayerLyricLine
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -37,7 +37,7 @@ internal fun PlaybackService.showForeground(item: PlaybackItem, fromCacheOnly: B
 }
 
 internal fun PlaybackService.updateNotification() {
-    val item = when (val current = PlaybackService.state.value) {
+    val item = when (val current = stateStore.state.value) {
         is PlaybackState.Playing -> current.item
         is PlaybackState.Paused -> current.item
         is PlaybackState.Preparing -> current.item
@@ -87,7 +87,7 @@ internal fun PlaybackService.publishNowPlaying(item: PlaybackItem, state: Int, p
 
 /** 歌词异步到达后重发一次元数据，让系统媒体控件拿到完整 LRC。 */
 internal fun PlaybackService.republishCurrentMetadata() {
-    when (val snapshot = PlaybackService.state.value) {
+    when (val snapshot = stateStore.state.value) {
         is PlaybackState.Playing -> publishNowPlaying(
             snapshot.item,
             if (snapshot.isBuffering) AndroidMediaPlaybackState.STATE_BUFFERING else AndroidMediaPlaybackState.STATE_PLAYING,
@@ -139,7 +139,7 @@ internal fun buildNativeLyric(lines: List<PlayerLyricLine>, offsetMs: Long = 0L)
 }
 
 internal fun PlaybackService.updateNowPlayingTransportState() {
-    when (val current = PlaybackService.state.value) {
+    when (val current = stateStore.state.value) {
         is PlaybackState.Playing -> mediaSession.setPlaybackState(
             androidPlaybackState(
                 if (current.isBuffering) AndroidMediaPlaybackState.STATE_BUFFERING else AndroidMediaPlaybackState.STATE_PLAYING,
@@ -166,7 +166,7 @@ internal fun PlaybackService.androidPlaybackState(state: Int, positionMs: Long):
                 AndroidMediaPlaybackState.ACTION_STOP,
         )
         .setActiveQueueItemId(activeQueueItemId(snapshot))
-        .setState(state, positionMs, if (state == AndroidMediaPlaybackState.STATE_PLAYING) PlaybackService.playbackSpeed.value else 0f)
+        .setState(state, positionMs, if (state == AndroidMediaPlaybackState.STATE_PLAYING) stateStore.playbackSpeed.value else 0f)
     if (mediaNotificationStyle == MediaNotificationStyle.ExtendedControls) {
         val currentTrackId = currentPlaybackTrackId()
         val liked = isTrackCurrentlyLiked(currentTrackId)
@@ -188,14 +188,15 @@ internal fun PlaybackService.androidPlaybackState(state: Int, positionMs: Long):
     return builder.build()
 }
 
-internal fun loadNowPlayingArtwork(
+internal fun PlaybackService.loadNowPlayingArtwork(
     path: String?,
     sizePx: Int = PlaybackService.NowPlayingArtworkSizePx,
     fromCacheOnly: Boolean = false,
 ): Bitmap? {
     if (path.isNullOrBlank()) return null
     val cacheKey = "$path@$sizePx"
-    PlaybackService.nowPlayingArtworkCache.get(cacheKey)?.let { return it }
+    val cache: LruCache<String, Bitmap> = stateStore.nowPlayingArtworkCache
+    cache.get(cacheKey)?.let { return it }
     if (fromCacheOnly) return null
     val artwork = runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -209,7 +210,7 @@ internal fun loadNowPlayingArtwork(
             inPreferredConfig = Bitmap.Config.ARGB_8888
         })
     }.getOrNull()
-    if (artwork != null) PlaybackService.nowPlayingArtworkCache.put(cacheKey, artwork)
+    if (artwork != null) cache.put(cacheKey, artwork)
     else Log.w(PlaybackLogTag, "Unable to decode Now Playing artwork path=$path")
     return artwork
 }
@@ -233,7 +234,7 @@ private fun PlaybackService.notification(item: PlaybackItem, fromCacheOnly: Bool
         PlaybackService.NowPlayingArtworkSizePx
     }
     val artwork = loadNowPlayingArtwork(item.artworkPath, artworkSize, fromCacheOnly = fromCacheOnly)
-    val isPlaying = PlaybackService.state.value is PlaybackState.Playing
+    val isPlaying = stateStore.state.value is PlaybackState.Playing
     val playPauseAction = notificationAction(
         requestCode = 202,
         iconRes = if (isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play,
@@ -319,7 +320,7 @@ private fun PlaybackService.notificationAction(
     return Notification.Action.Builder(Icon.createWithResource(this, iconRes), title, intent).build()
 }
 
-private fun currentPlaybackTrackId(): String? = when (val current = PlaybackService.state.value) {
+private fun PlaybackService.currentPlaybackTrackId(): String? = when (val current = stateStore.state.value) {
     is PlaybackState.Playing -> current.item.trackId
     is PlaybackState.Paused -> current.item.trackId
     is PlaybackState.Preparing -> current.item.trackId
@@ -330,23 +331,21 @@ private fun PlaybackService.isTrackCurrentlyLiked(trackId: String?): Boolean {
     if (trackId.isNullOrBlank()) return false
     val songId = NeteaseRepository.songIdForTrack(trackId)
     val neteaseLiked = songId != null && songId in NeteaseRepository.likedSongIds.value
-    val store = AndroidSyncRuntime.syncStore
-    val localLiked = store.favoriteOverrides.value[trackId] ?: (trackId in store.favoriteIds.value)
+    val localLiked = syncStore.favoriteOverrides.value[trackId] ?: (trackId in syncStore.favoriteIds.value)
     return localLiked || neteaseLiked
 }
 
 internal fun PlaybackService.toggleCurrentFavoriteAsync() {
     val trackId = currentPlaybackTrackId() ?: return
     scope.launch {
-        val store = AndroidSyncRuntime.syncStore
-        val track = store.tracks.value.firstOrNull { it.id == trackId }
-            ?: store.playbackOnlyTracksFlow.value.firstOrNull { it.id == trackId }
-            ?: store.restoredQueueTracksFlow.value[trackId]
-        val localLiked = store.favoriteOverrides.value[trackId] ?: store.isFavorite(trackId)
+        val track = syncStore.tracks.value.firstOrNull { it.id == trackId }
+            ?: syncStore.playbackOnlyTracksFlow.value.firstOrNull { it.id == trackId }
+            ?: syncStore.restoredQueueTracksFlow.value[trackId]
+        val localLiked = syncStore.favoriteOverrides.value[trackId] ?: syncStore.isFavorite(trackId)
         val songId = NeteaseRepository.songIdForTrack(trackId)
         val neteaseLiked = songId != null && songId in NeteaseRepository.likedSongIds.value
         val nextLiked = !(localLiked || neteaseLiked)
-        store.setFavorite(trackId, nextLiked)
+        syncStore.setFavorite(trackId, nextLiked)
         if (songId != null && NeteaseRepository.loggedIn.value) {
             NeteaseRepository.setTrackLiked(applicationContext, track, songId, nextLiked)
         }
@@ -376,7 +375,7 @@ internal fun PlaybackService.updateLyricSurfaces() {
     val surfacesEnabled = settings.systemLyricMode != SystemLyricMode.Off ||
         settings.standaloneLyricNotification || settings.hyperosSuperIsland
     if (!surfacesEnabled) return
-    val snapshot = PlaybackService.state.value
+    val snapshot = stateStore.state.value
     val item = when (snapshot) {
         is PlaybackState.Playing -> snapshot.item
         is PlaybackState.Paused -> snapshot.item
@@ -447,7 +446,7 @@ internal fun PlaybackService.updateLyricSurfaces() {
 /** 向 Lyricon 中心推送播放器状态、整歌歌词和展示配置（中心未安装时是空操作）。 */
 internal fun PlaybackService.syncLyricon() {
     val publisher = lyriconPublisher ?: return
-    val snapshot = PlaybackService.state.value
+    val snapshot = stateStore.state.value
     val item = when (snapshot) {
         is PlaybackState.Playing -> snapshot.item
         is PlaybackState.Paused -> snapshot.item

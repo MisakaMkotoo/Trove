@@ -133,9 +133,8 @@ internal fun NeteaseHomeContent(
     }
     LaunchedEffect(loggedIn, loginGeneration) {
         if (loggedIn) {
-            val force = loginGeneration > 0
-            NeteaseRepository.loadMine(force = force)
-            if (force) NeteaseRepository.loadHomeFeed(force = true)
+            // “我的”数据只在打开资料库时刷新，首页不再触发。
+            if (loginGeneration > 0) NeteaseRepository.loadHomeFeed(force = true)
         } else if (!feed.loaded && !feed.loading) {
             NeteaseRepository.loadHomeFeed()
         }

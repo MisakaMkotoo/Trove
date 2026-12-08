@@ -8,6 +8,7 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import com.exodidio.tune.MainActivity
 import com.exodidio.tune.R
+import com.exodidio.tune.TuneAppContainer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,7 +27,7 @@ class PlaybackQuickTileService : TileService() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         listenerScope = scope
         stateJob = scope.launch {
-            PlaybackService.state.collect { snapshot ->
+            TuneAppContainer.from(applicationContext).playbackStateStore.state.collect { snapshot ->
                 updateTileForState(snapshot)
             }
         }
@@ -42,7 +43,7 @@ class PlaybackQuickTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        val snapshot = PlaybackService.state.value
+        val snapshot = TuneAppContainer.from(applicationContext).playbackStateStore.state.value
         val hasTrack = snapshot is PlaybackState.Playing ||
             snapshot is PlaybackState.Paused ||
             snapshot is PlaybackState.Preparing

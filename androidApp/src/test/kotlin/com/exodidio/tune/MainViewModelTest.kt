@@ -150,6 +150,32 @@ class MainViewModelTest {
     }
 
     @Test
+    fun `popping a nested same-type detail restores the underlying entry id`() = runTest {
+        val viewModel = MainViewModel(FakeThemeModeStore())
+        activateState(viewModel)
+
+        viewModel.dispatch(AppIntent.OpenAlbumDetails("album-1"))
+        viewModel.dispatch(AppIntent.OpenArtistDetails("artist-1"))
+        viewModel.dispatch(AppIntent.OpenAlbumDetails("album-2"))
+        advanceUntilIdle()
+
+        assertEquals("album-2", viewModel.uiState.value.selectedAlbumId)
+        assertEquals("album-1", viewModel.uiState.value.detailPageIdsByEntry["Home:AlbumDetails:1"])
+        assertEquals("album-2", viewModel.uiState.value.detailPageIdsByEntry["Home:AlbumDetails:3"])
+
+        viewModel.dispatch(AppIntent.NavigateBack)
+        advanceUntilIdle()
+        assertEquals(AppStackPage.ArtistDetails, viewModel.uiState.value.currentPage)
+        assertEquals("album-1", viewModel.uiState.value.selectedAlbumId)
+        assertEquals(null, viewModel.uiState.value.detailPageIdsByEntry["Home:AlbumDetails:3"])
+
+        viewModel.dispatch(AppIntent.NavigateBack)
+        advanceUntilIdle()
+        assertEquals(AppStackPage.AlbumDetails, viewModel.uiState.value.currentPage)
+        assertEquals("album-1", viewModel.uiState.value.selectedAlbumId)
+    }
+
+    @Test
     fun `popping a list page invalidates only that page's cached ui state`() = runTest {
         val viewModel = MainViewModel(FakeThemeModeStore())
         activateState(viewModel)

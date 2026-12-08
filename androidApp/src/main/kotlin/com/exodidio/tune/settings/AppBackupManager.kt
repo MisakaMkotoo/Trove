@@ -16,6 +16,7 @@ import com.exodidio.tune.library.scanFolderDataStore
 import com.exodidio.tune.lyrics.LyricOffsetStore
 import com.exodidio.tune.lyrics.PerSongLyricsConfigStore
 import com.exodidio.tune.lyrics.lyricsDataStore
+import com.exodidio.tune.netease.NeteaseStreamProxy
 import com.exodidio.tune.player.playbackPreferencesDataStore
 import com.exodidio.tune.sync.AndroidLibrarySyncStore
 import com.exodidio.tune.ui.screens.libraryAlbumsPreferencesDataStore
@@ -31,7 +32,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 @Serializable
 internal data class BackupManifest(
@@ -54,6 +54,7 @@ internal data class BackupPreferenceEntry(
 @Serializable
 internal data class BackupPreferencesSnapshot(
     val stores: Map<String, Map<String, BackupPreferenceEntry>> = emptyMap(),
+    val sharedPreferences: Map<String, Map<String, BackupPreferenceEntry>> = emptyMap(),
 )
 
 internal data class BackupSummary(
@@ -79,11 +80,7 @@ internal object AppBackupManager {
     private const val MAX_ZIP_ENTRIES = 2_000
     private const val MAX_TOTAL_UNCOMPRESSED_BYTES = 128L * 1024L * 1024L
 
-    private val json = Json {
-        ignoreUnknownKeys = true
-        prettyPrint = true
-        encodeDefaults = true
-    }
+    private val json = com.exodidio.tune.serialization.TuneJson.Pretty
 
     suspend fun exportBackup(
         context: Context,
@@ -285,22 +282,22 @@ internal object AppBackupManager {
             val prefs = store.data.first()
             val serialized = linkedMapOf<String, BackupPreferenceEntry>()
             prefs.asMap().forEach { (key, value) ->
-                when (value) {
-                    is Boolean -> serialized[key.name] = BackupPreferenceEntry("bool", value.toString())
-                    is Int -> serialized[key.name] = BackupPreferenceEntry("int", value.toString())
-                    is Long -> serialized[key.name] = BackupPreferenceEntry("long", value.toString())
-                    is Float -> serialized[key.name] = BackupPreferenceEntry("float", value.toString())
-                    is Double -> serialized[key.name] = BackupPreferenceEntry("double", value.toString())
-                    is String -> serialized[key.name] = BackupPreferenceEntry("string", value)
-                    is Set<*> -> {
-                        val strings = value.mapNotNull { it as? String }
-                        serialized[key.name] = BackupPreferenceEntry("string_set", listValue = strings)
-                    }
-                }
+                serializePreferenceValue(value)?.let { serialized[key.name] = it }
             }
             result[storeName] = serialized
         }
-        return BackupPreferencesSnapshot(result)
+        val sharedResult = withContext(Dispatchers.IO) {
+            val exported = linkedMapOf<String, Map<String, BackupPreferenceEntry>>()
+            for (prefsName in BACKUP_SHARED_PREF_ALLOWED_KEYS.keys) {
+                val raw = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE).all
+                val serialized = serializeSharedPreferencesForBackup(prefsName, raw)
+                if (serialized.isNotEmpty()) {
+                    exported[prefsName] = serialized
+                }
+            }
+            exported
+        }
+        return BackupPreferencesSnapshot(stores = result, sharedPreferences = sharedResult)
     }
 
     private suspend fun restoreAllPreferences(context: Context, snapshot: BackupPreferencesSnapshot) {
@@ -331,6 +328,48 @@ internal object AppBackupManager {
                     }
                 }
             }
+        }
+        restoreSharedPreferences(context, snapshot.sharedPreferences)
+    }
+
+    private suspend fun restoreSharedPreferences(
+        context: Context,
+        sharedPreferences: Map<String, Map<String, BackupPreferenceEntry>>,
+    ) {
+        if (sharedPreferences.isEmpty()) return
+        var restoredStreamLimitMb: Int? = null
+        var touchedDownloadPrefs = false
+        withContext(Dispatchers.IO) {
+            for ((prefsName, rawEntries) in sharedPreferences) {
+                val allowedKeys = BACKUP_SHARED_PREF_ALLOWED_KEYS[prefsName] ?: continue
+                val entries = filterRestorableSharedPrefEntries(prefsName, rawEntries)
+                if (prefsName == "netease_stream_cache") {
+                    restoredStreamLimitMb = entries["size_mb"]?.takeIf { it.type == "int" }?.value?.toIntOrNull()
+                    continue
+                }
+                val editor = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit()
+                allowedKeys.forEach { key -> editor.remove(key) }
+                entries.forEach { (keyName, entry) ->
+                    when (entry.type) {
+                        "bool" -> entry.value.toBooleanStrictOrNull()?.let { editor.putBoolean(keyName, it) }
+                        "int" -> entry.value.toIntOrNull()?.let { editor.putInt(keyName, it) }
+                        "long" -> entry.value.toLongOrNull()?.let { editor.putLong(keyName, it) }
+                        "float" -> entry.value.toFloatOrNull()?.let { editor.putFloat(keyName, it) }
+                        "string" -> editor.putString(keyName, entry.value)
+                        "string_set" -> editor.putStringSet(keyName, entry.listValue.toSet())
+                    }
+                }
+                editor.apply()
+                if (prefsName == DownloadPreferences.PREFS_NAME) {
+                    touchedDownloadPrefs = true
+                }
+            }
+        }
+        if (touchedDownloadPrefs) {
+            DownloadPreferences.refreshAsync(context)
+        }
+        restoredStreamLimitMb?.let { sizeMb ->
+            NeteaseStreamProxy.setSizeLimitMb(context, sizeMb)
         }
     }
 
@@ -365,6 +404,49 @@ internal object AppBackupManager {
             }
         }
     }
+}
+
+internal val BACKUP_SHARED_PREF_ALLOWED_KEYS: Map<String, Set<String>> = mapOf(
+    DownloadPreferences.PREFS_NAME to setOf(
+        DownloadPreferences.KEY_QUALITY,
+        DownloadPreferences.KEY_USE_PRIVATE,
+        DownloadPreferences.KEY_CUSTOM_FOLDER_URI,
+    ),
+    "netease_stream_cache" to setOf("size_mb"),
+    "ncm_import" to setOf("folder"),
+)
+
+internal fun serializePreferenceValue(value: Any?): BackupPreferenceEntry? = when (value) {
+    is Boolean -> BackupPreferenceEntry("bool", value.toString())
+    is Int -> BackupPreferenceEntry("int", value.toString())
+    is Long -> BackupPreferenceEntry("long", value.toString())
+    is Float -> BackupPreferenceEntry("float", value.toString())
+    is Double -> BackupPreferenceEntry("double", value.toString())
+    is String -> BackupPreferenceEntry("string", value)
+    is Set<*> -> BackupPreferenceEntry("string_set", listValue = value.mapNotNull { it as? String })
+    else -> null
+}
+
+internal fun serializeSharedPreferencesForBackup(
+    prefsName: String,
+    rawValues: Map<String, Any?>,
+): Map<String, BackupPreferenceEntry> {
+    val allowed = BACKUP_SHARED_PREF_ALLOWED_KEYS[prefsName] ?: return emptyMap()
+    val serialized = linkedMapOf<String, BackupPreferenceEntry>()
+    rawValues.forEach { (key, value) ->
+        if (key in allowed) {
+            serializePreferenceValue(value)?.let { serialized[key] = it }
+        }
+    }
+    return serialized
+}
+
+internal fun filterRestorableSharedPrefEntries(
+    prefsName: String,
+    entries: Map<String, BackupPreferenceEntry>,
+): Map<String, BackupPreferenceEntry> {
+    val allowed = BACKUP_SHARED_PREF_ALLOWED_KEYS[prefsName] ?: return emptyMap()
+    return entries.filterKeys { it in allowed }
 }
 
 internal fun isSafeBackupZipPath(entryName: String): Boolean {

@@ -2,6 +2,7 @@ package com.exodidio.tune.lyrics
 
 import android.content.Context
 import android.util.Log
+import com.exodidio.tune.sync.writeTextAtomically
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
@@ -115,14 +116,7 @@ internal object LyricOffsetStore {
 
     private fun writeSnapshotToFile(targetFile: File, snapshot: Map<String, Long>) {
         runCatching {
-            val parent = targetFile.parentFile ?: return
-            if (!parent.exists()) parent.mkdirs()
-            val temp = File(parent, "$FileName.tmp")
-            temp.writeText(serializeLyricOffsets(snapshot), Charsets.UTF_8)
-            if (!temp.renameTo(targetFile)) {
-                targetFile.writeText(temp.readText(Charsets.UTF_8), Charsets.UTF_8)
-                temp.delete()
-            }
+            targetFile.writeTextAtomically(serializeLyricOffsets(snapshot))
         }.onFailure { error ->
             Log.w(LogTag, "Failed to persist lyric offsets", error)
         }

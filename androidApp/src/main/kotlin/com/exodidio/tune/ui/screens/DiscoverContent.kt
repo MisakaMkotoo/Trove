@@ -93,9 +93,6 @@ internal fun DiscoverContent(
     val loggedIn by NeteaseRepository.loggedIn.collectAsStateWithLifecycle()
     val loginGeneration by NeteaseRepository.loginGeneration.collectAsStateWithLifecycle()
     LaunchedEffect(loginGeneration) { NeteaseRepository.loadDiscover(force = loginGeneration > 0) }
-    LaunchedEffect(loggedIn, loginGeneration) {
-        if (loggedIn) NeteaseRepository.loadMine(force = loginGeneration > 0)
-    }
 
     // 歌曲封面是后台补齐的：按 trackId 合并 store 里的最新封面，晚到也会自动出现。
     val playbackOnlyTracks by AndroidSyncRuntime.syncStore.playbackOnlyTracksFlow

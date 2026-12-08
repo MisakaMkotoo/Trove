@@ -31,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -193,6 +194,7 @@ internal fun FloatingNavigationBar(
     val outerPillShape = RoundedCornerShape(OuterPillRadius)
     val panelBackdrop = if (canUseKyantLens) rememberLayerBackdrop() else null
     val tabsBackdrop = if (canUseKyantLens) rememberLayerBackdrop() else null
+    var lensBackdropActive by remember(canUseKyantLens) { mutableStateOf(false) }
     val highlight = if (isLiquidGlass) {
         rememberTuneInteractiveHighlight(panelGlowAlpha = 0.06f, focusGlowAlpha = 0.16f)
     } else {
@@ -268,7 +270,7 @@ internal fun FloatingNavigationBar(
                         chromaticAberration = isLiquidGlass,
                         pressProgress = if (isExpanded) maxOf(highlight?.pressProgress ?: 0f, platterPuffAnim.value * 0.55f) else highlight?.pressProgress ?: 0f,
                         layerBlock = dockLayerBlock,
-                        exportedBackdrop = panelBackdrop,
+                        exportedBackdrop = if (lensBackdropActive) panelBackdrop else null,
                     )
                     .then(
                         if (isExpanded && !canUseKyantLens) {
@@ -370,6 +372,12 @@ internal fun FloatingNavigationBar(
                     val activeCenterPx = if (committedSlot() == null) targetCenterPx else tabMotion.centerPx
                     val activeWidthPx = if (committedSlot() == null) itemWidthPx else tabMotion.widthPx
                     val lensPressProgress = if (canUseKyantLens) safeGlassProgress(tabMotion.pressProgress) else 0f
+                    val lensActiveNow = canUseKyantLens && (isInteracting || lensPressProgress > 0.005f)
+                    SideEffect {
+                        if (lensBackdropActive != lensActiveNow) {
+                            lensBackdropActive = lensActiveNow
+                        }
+                    }
                     val liftGrowthDp = TuneNavigationTabMotionDefaults.LiftGrowthDp.dp * lensPressProgress
                     val liftGrowthPx = with(density) { liftGrowthDp.toPx() }
                     val restingPillLeftPx = activeCenterPx - activeWidthPx / 2f + tabMotion.flexOffsetPx
@@ -377,8 +385,12 @@ internal fun FloatingNavigationBar(
                     val liftedWidthPx = activeWidthPx + liftGrowthPx
                     val liftedWidthDp = with(density) { liftedWidthPx.toDp() }
                     val liftedHeightDp = trackHeightDp + liftGrowthDp
-                    val liftedShape = RoundedCornerShape(InnerPillRadius + liftGrowthDp * 0.5f)
-                    val innerPillShape = RoundedCornerShape(InnerPillRadius)
+                    val innerPillShape = remember { RoundedCornerShape(InnerPillRadius) }
+                    val liftedShape = if (lensPressProgress > 0.005f) {
+                        RoundedCornerShape(InnerPillRadius + liftGrowthDp * 0.5f)
+                    } else {
+                        innerPillShape
+                    }
 
                     Box(
                         modifier = Modifier
@@ -486,7 +498,7 @@ internal fun FloatingNavigationBar(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .then(if (tabsBackdrop != null) Modifier.layerBackdrop(tabsBackdrop) else Modifier),
+                                .then(if (tabsBackdrop != null && lensBackdropActive) Modifier.layerBackdrop(tabsBackdrop) else Modifier),
                         ) {
                             Box(
                                 modifier = if (hasSelectedSlot) {
@@ -551,7 +563,8 @@ internal fun FloatingNavigationBar(
                         }
 
                         // Layer 2: Floating Kyant Liquid Glass Magnifier Lens pill (+16.dp lift expansion + loupeFlex)
-                        if (canUseKyantLens && hasSelectedSlot && panelBackdrop != null && tabsBackdrop != null &&
+                        if (canUseKyantLens && lensBackdropActive && lensPressProgress > 0.005f &&
+                            hasSelectedSlot && panelBackdrop != null && tabsBackdrop != null &&
                             liftedShape.supportsKyantLens()
                         ) {
                             val lensBackdrop = rememberCombinedBackdrop(panelBackdrop, tabsBackdrop)

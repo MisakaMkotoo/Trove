@@ -6,6 +6,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ViewModelStore
@@ -80,9 +81,26 @@ internal fun PageEntryScope(
     content: @Composable () -> Unit,
 ) {
     val owner = owners.ownerFor(key)
-    DisposableEffect(owner) {
-        owner.activate()
-        onDispose { owner.deactivate() }
+    // 必须在覆盖 LocalLifecycleOwner 之前取宿主（Activity/导航宿主）的生命周期。
+    val hostLifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(owner, hostLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> owner.activate()
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> owner.deactivate()
+                else -> Unit
+            }
+        }
+        hostLifecycleOwner.lifecycle.addObserver(observer)
+        if (hostLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            owner.activate()
+        } else {
+            owner.deactivate()
+        }
+        onDispose {
+            hostLifecycleOwner.lifecycle.removeObserver(observer)
+            owner.deactivate()
+        }
     }
     CompositionLocalProvider(
         LocalViewModelStoreOwner provides owner,

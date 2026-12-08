@@ -612,6 +612,13 @@ private fun TuneGlassActionGroup(
                         ),
                     )
                 }
+            } else if (actions.size == 1) {
+                // 单按钮（如设置/收藏）原地切换时不要走"右侧锚定收缩"的多槽动画：
+                // 那会让图标先贴右缘再回中间。直接按目标宽度就位，图标始终居中。
+                retainedActions = actions
+                previousActiveCount = 1
+                visualWidthAnim.snapTo(targetWidth)
+                if (presence.value < 0.999f) presence.snapTo(1f)
             } else {
                 val previousSize = retainedActions.size
                 retainedActions = when {

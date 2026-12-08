@@ -13,7 +13,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 @Serializable
 internal data class PerSongLyricsConfig(
@@ -55,10 +54,7 @@ internal fun applyPerSongLyricsConfig(
  */
 internal object PerSongLyricsConfigStore {
     private const val FILE_NAME = "per_song_lyrics_config.json"
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = false
-    }
+    private val json = com.exodidio.tune.serialization.TuneJson.Lenient
     private val loaded = AtomicBoolean(false)
     private val loadMutex = Mutex()
     private val writeMutex = Mutex()

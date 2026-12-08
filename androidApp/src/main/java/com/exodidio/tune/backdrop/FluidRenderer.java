@@ -485,6 +485,8 @@ final class FluidRenderer {
     private double flowTimeSec = 0.0;
     private float smoothedVolume = 0f;
     private long lastRenderNanos = 0L;
+    /** 暂停/恢复边界重置帧时钟：避免把暂停时长当成一帧增量，续播时画面跳变。 */
+    private volatile boolean clockResetRequested = false;
     private boolean surfaceReady = false;
 
     // Titanium 状态
@@ -722,11 +724,26 @@ final class FluidRenderer {
         forceRedraw = true;
     }
 
+    /** 下一次绘制不推进模拟时间（暂停冻结帧 / 续播首帧）。可从任意线程调用。 */
+    void requestClockReset() {
+        clockResetRequested = true;
+    }
+
     void onDrawFrame() {
         // 帧率由外层 Choreographer 调度，这里每次调用都完整绘制：
         // 绝不能“跳过绘制但仍交换缓冲”，否则部分驱动会显示未定义的后台缓冲，看起来在闪烁。
         long now = System.nanoTime();
-        float deltaMs = lastRenderNanos == 0L ? 16f : (now - lastRenderNanos) / 1_000_000f;
+        boolean resetClock = clockResetRequested;
+        clockResetRequested = false;
+        float deltaMs;
+        if (lastRenderNanos == 0L) {
+            deltaMs = 16f;
+        } else if (resetClock) {
+            // 暂停冻结帧/续播首帧：不推进模拟，从暂停瞬间的状态继续。
+            deltaMs = 0f;
+        } else {
+            deltaMs = (now - lastRenderNanos) / 1_000_000f;
+        }
         lastRenderNanos = now;
         deltaMs = Math.min(deltaMs, 100f);
         forceRedraw = false;

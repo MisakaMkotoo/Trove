@@ -27,9 +27,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -63,7 +64,7 @@ object RemoteMusicLibrary {
     private const val ADDRESS_REFRESH_MS = 60_000L
     private const val REMOTE_PREFIX = "remote:"
     private const val CACHE_FILE = "remote-library-cache.json"
-    private val cacheJson = Json { ignoreUnknownKeys = true }
+    private val cacheJson = com.exodidio.tune.serialization.TuneJson.Lenient
 
     @Serializable
     private data class CachedTrack(
@@ -117,14 +118,39 @@ object RemoteMusicLibrary {
     private val _status = MutableStateFlow(RemoteStatus())
     val status: StateFlow<RemoteStatus> = _status.asStateFlow()
 
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val fallbackScope: CoroutineScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
+    @Volatile private var boundScope: CoroutineScope? = null
+    private val ioScope: CoroutineScope
+        get() = boundScope ?: fallbackScope
+    private val syncMutex = Mutex()
+    private val autoSyncLock = Any()
+    private var autoSyncJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
     private var vpnCallback: ConnectivityManager.NetworkCallback? = null
-    private var lastAddressRefreshAt = 0L
-    private var lastProbeAt = 0L
-    private var lastSyncAt = 0L
-    private var lastTrackCount = 0
+
+    internal fun bindScope(scope: CoroutineScope) {
+        boundScope = scope
+    }
+
+    fun shutdown(context: Context) {
+        val app = context.applicationContext
+        val manager = app.getSystemService(ConnectivityManager::class.java)
+        synchronized(autoSyncLock) {
+            autoSyncJob?.cancel()
+            autoSyncJob = null
+            networkCallback?.let { cb -> runCatching { manager?.unregisterNetworkCallback(cb) } }
+            networkCallback = null
+            wifiCallback?.let { cb -> runCatching { manager?.unregisterNetworkCallback(cb) } }
+            wifiCallback = null
+            vpnCallback?.let { cb -> runCatching { manager?.unregisterNetworkCallback(cb) } }
+            vpnCallback = null
+        }
+    }
+    @Volatile private var lastAddressRefreshAt = 0L
+    @Volatile private var lastProbeAt = 0L
+    @Volatile private var lastSyncAt = 0L
+    @Volatile private var lastTrackCount = 0
 
     fun config(context: Context): Config? {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -171,45 +197,52 @@ object RemoteMusicLibrary {
     }
 
     fun startNetworkWatch(context: Context) {
-        if (networkCallback != null) return
         val app = context.applicationContext
         val manager = app.getSystemService(ConnectivityManager::class.java) ?: return
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = triggerAutoSync(app)
-        }
-        runCatching { manager.registerDefaultNetworkCallback(callback) }
-            .onSuccess { networkCallback = callback }
-        // Wi-Fi 单独再听一路：蜂窝没关时默认网络可能不切，但连上 Wi-Fi 就该回局域网。
-        if (wifiCallback == null) {
-            val wifi = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) = triggerAutoSync(app)
-                override fun onLost(network: Network) = triggerAutoSync(app)
+        synchronized(autoSyncLock) {
+            if (networkCallback == null) {
+                val callback = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) = triggerAutoSync(app)
+                }
+                runCatching { manager.registerDefaultNetworkCallback(callback) }
+                    .onSuccess { networkCallback = callback }
             }
-            val request = NetworkRequest.Builder()
-                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-                .build()
-            runCatching { manager.registerNetworkCallback(request, wifi) }
-                .onSuccess { wifiCallback = wifi }
-        }
-        // VPN 开关也重探一次：开着代理时主机地址和直连表现不一样。
-        if (vpnCallback == null) {
-            val vpn = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) = triggerAutoSync(app)
-                override fun onLost(network: Network) = triggerAutoSync(app)
+            // Wi-Fi 单独再听一路：蜂窝没关时默认网络可能不切，但连上 Wi-Fi 就该回局域网。
+            if (wifiCallback == null) {
+                val wifi = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) = triggerAutoSync(app)
+                    override fun onLost(network: Network) = triggerAutoSync(app)
+                }
+                val request = NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .build()
+                runCatching { manager.registerNetworkCallback(request, wifi) }
+                    .onSuccess { wifiCallback = wifi }
             }
-            val request = NetworkRequest.Builder()
-                .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
-                .build()
-            runCatching { manager.registerNetworkCallback(request, vpn) }
-                .onSuccess { vpnCallback = vpn }
+            // VPN 开关也重探一次：开着代理时主机地址和直连表现不一样。
+            if (vpnCallback == null) {
+                val vpn = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) = triggerAutoSync(app)
+                    override fun onLost(network: Network) = triggerAutoSync(app)
+                }
+                val request = NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_VPN)
+                    .build()
+                runCatching { manager.registerNetworkCallback(request, vpn) }
+                    .onSuccess { vpnCallback = vpn }
+            }
         }
     }
 
     private fun triggerAutoSync(context: Context) {
         if (!isConfigured(context)) return
-        ioScope.launch {
-            delay(800)
-            syncWithRetry(context, attempts = 3)
+        val app = context.applicationContext
+        synchronized(autoSyncLock) {
+            autoSyncJob?.cancel()
+            autoSyncJob = ioScope.launch {
+                delay(800)
+                syncWithRetry(app, attempts = 3)
+            }
         }
     }
 
@@ -314,7 +347,7 @@ object RemoteMusicLibrary {
             }.getOrDefault("")
         }
         if (body.isBlank()) return
-        val root = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return
+        val root = runCatching { cacheJson.parseToJsonElement(body).jsonObject }.getOrNull() ?: return
         val fresh = (collectAddresses(root) + config.addresses)
             .mapNotNull { normalizeBase(it) }
             .filter { it.isNotBlank() }
@@ -435,7 +468,7 @@ object RemoteMusicLibrary {
                     timeoutMs = 20_000,
                     fingerprint = fingerprint,
                 )
-                val root = Json.parseToJsonElement(response).jsonObject
+                val root = cacheJson.parseToJsonElement(response).jsonObject
                 val ok = root["ok"]?.jsonPrimitive?.booleanOrNull == true
                 val token = root["token"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val host = root["host"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -519,140 +552,159 @@ object RemoteMusicLibrary {
         }
     }
 
-    /** 拉取电脑曲库并写进本地曲库；封面顺手下载到私有目录。 */
+    /** 拉取电脑曲库并写进本地曲库；封面受 Semaphore(4) 限流并发拉取，且全 sync 流程串行防重入。 */
     suspend fun sync(context: Context): Result<Int> = withContext(Dispatchers.IO) {
-        val initial = config(context) ?: return@withContext Result.failure(IllegalStateException(context.getString(R.string.integration_not_configured)))
-        val config = ensureReachable(context, initial)
-            ?: return@withContext Result.failure(IllegalStateException(context.getString(R.string.integration_all_addresses_unreachable)))
-        publish(context, online = true, busy = true, message = "正在同步…")
-        val result = runCatching {
-            val response = postJsonRetry(
-                "${config.base}/rpc",
-                """{"channel":"music:list","args":[]}""",
-                token = config.token,
-                timeoutMs = 60_000,
-                fingerprint = config.fingerprint,
-            )
-            val root = Json.parseToJsonElement(response).jsonObject
-            val ok = root["ok"]?.jsonPrimitive?.booleanOrNull == true
-            if (!ok) error(root["error"]?.jsonPrimitive?.contentOrNull ?: context.getString(R.string.integration_library_read_failed))
-            val tracks = root["result"]?.jsonObject?.get("tracks")?.jsonArray
-                ?: return@runCatching 0
-            val artworkDir = File(context.filesDir, "remote-artwork").apply { mkdirs() }
-            val remoteTracks = tracks.mapNotNull { element ->
-                runCatching { element.jsonObject }.getOrNull()?.let { obj ->
-                    val id = obj.string("id") ?: return@let null
-                    val name = obj.string("name").orEmpty()
-                    val title = obj.string("title").orEmpty()
-                    val artist = obj.string("artist").orEmpty()
-                    val album = obj.string("album").orEmpty()
-                    val durationMs = obj.long("duration") ?: 0L
-                    val url = obj.string("url").orEmpty()
-                    if (url.isBlank()) return@let null
-                    // 主机没有标签时 name 会带扩展名，显示和识别都要去掉。
-                    val displayTitle = title.ifBlank { name.substringBeforeLast('.', name) }
-                    val extension = name.substringAfterLast('.', "").lowercase()
-                    val lossless = extension in setOf("flac", "alac", "wav", "aiff", "ape", "wv")
-                    val artistNames = splitNames(artist)
-                    val albumTitle = album.ifBlank { context.getString(R.string.common_unknown_album) }
-                    val albumId = albumIdFor(albumTitle)
-                    val genreNames = splitNames(obj.string("genre").orEmpty())
-                    val composerNames = splitNames(obj.string("composer").orEmpty())
-                    val year = obj.long("year") ?: 0L
-                    // 元数据带上 artist/album/genre/composer 的 id，艺术家、专辑等页面才能对上。
-                    val metadataJson = buildJsonObject {
-                        put("title", displayTitle)
-                        // 时长未知就不要写 0：0 会被当成“极短音频”而误隐藏。
-                        if (durationMs > 0) put("duration", durationMs / 1000)
-                        put("format", extension)
-                        put("codec", extension)
-                        put("lossless", lossless)
-                        put(
-                            "artists",
-                            JsonArray(
-                                artistNames.map { artistName ->
-                                    buildJsonObject {
-                                        put("id", artistIdFor(artistName))
-                                        put("name", artistName)
-                                    }
-                                },
-                            ),
-                        )
-                        put(
-                            "album",
-                            buildJsonObject {
-                                put("id", albumId)
-                                put("title", albumTitle)
-                                if (year > 0) put("year", year.toInt())
-                            },
-                        )
-                        if (genreNames.isNotEmpty()) {
-                            put(
-                                "genres",
-                                JsonArray(
-                                    genreNames.map { genreName ->
-                                        buildJsonObject {
-                                            put("id", genreIdFor(genreName))
-                                            put("name", genreName)
-                                        }
-                                    },
-                                ),
-                            )
-                        }
-                        if (composerNames.isNotEmpty()) {
-                            put(
-                                "composers",
-                                JsonArray(
-                                    composerNames.map { composerName ->
-                                        buildJsonObject {
-                                            put("id", composerIdFor(composerName))
-                                            put("name", composerName)
-                                        }
-                                    },
-                                ),
-                            )
-                        }
-                    }.toString()
-                    val artworkPath = downloadArtwork(
-                        config = config,
-                        trackId = id,
-                        dir = artworkDir,
-                    )
-                    LibraryTrack(
-                        id = REMOTE_PREFIX + id,
-                        title = displayTitle,
-                        artists = artist.ifBlank { context.getString(R.string.common_unknown_artist) },
-                        album = albumTitle,
-                        albumId = albumId,
-                        artworkKey = null,
-                        createdAt = obj.string("createdAt").orEmpty(),
-                        updatedAt = obj.string("createdAt").orEmpty(),
-                        metadataJson = metadataJson,
-                        artworkPath = artworkPath,
-                        audioPath = absoluteMediaUrl(config.base, url),
-                        sortTitle = displayTitle,
-                        sortArtists = artist,
-                    )
+        syncMutex.withLock {
+            val initial = config(context)
+                ?: return@withLock Result.failure(IllegalStateException(context.getString(R.string.integration_not_configured)))
+            val config = ensureReachable(context, initial)
+                ?: return@withLock Result.failure(IllegalStateException(context.getString(R.string.integration_all_addresses_unreachable)))
+            publish(context, online = true, busy = true, message = "正在同步…")
+            val result = runCatching {
+                val response = postJsonRetry(
+                    "${config.base}/rpc",
+                    """{"channel":"music:list","args":[]}""",
+                    token = config.token,
+                    timeoutMs = 60_000,
+                    fingerprint = config.fingerprint,
+                )
+                val root = cacheJson.parseToJsonElement(response).jsonObject
+                val ok = root["ok"]?.jsonPrimitive?.booleanOrNull == true
+                if (!ok) error(root["error"]?.jsonPrimitive?.contentOrNull ?: context.getString(R.string.integration_library_read_failed))
+                val tracks = root["result"]?.jsonObject?.get("tracks")?.jsonArray
+                    ?: return@runCatching 0
+                val artworkDir = File(context.filesDir, "remote-artwork").apply { mkdirs() }
+                val parsed = tracks.mapNotNull { element ->
+                    runCatching { element.jsonObject }.getOrNull()?.let { obj ->
+                        parseRemoteTrackEntry(context, config, obj)
+                    }
                 }
+                val artworkSemaphore = Semaphore(4)
+                val remoteTracks = coroutineScope {
+                    parsed.map { (rawId, track) ->
+                        async {
+                            val coverFile = File(artworkDir, "cover-${hash(rawId)}.img")
+                            val artworkPath = if (coverFile.isFile && coverFile.length() > 0) {
+                                coverFile.absolutePath
+                            } else {
+                                artworkSemaphore.withPermit {
+                                    downloadArtwork(config = config, trackId = rawId, dir = artworkDir)
+                                }
+                            }
+                            if (artworkPath != null) track.copy(artworkPath = artworkPath) else track
+                        }
+                    }.awaitAll()
+                }
+                AndroidSyncRuntime.syncStore.setRemoteTracks(remoteTracks)
+                saveCache(context, remoteTracks)
+                remoteTracks.size
             }
-            AndroidSyncRuntime.syncStore.setRemoteTracks(remoteTracks)
-            saveCache(context, remoteTracks)
-            remoteTracks.size
+            result
+                .onSuccess { count ->
+                    lastSyncAt = System.currentTimeMillis()
+                    lastTrackCount = count
+                    publish(context, online = true, busy = false, message = "已同步 $count 首电脑曲目")
+                }
+                .onFailure { error ->
+                    publish(context, busy = false, message = "同步失败：${error.message}")
+                }
+            result
         }
-        result
-            .onSuccess { count ->
-                lastSyncAt = System.currentTimeMillis()
-                lastTrackCount = count
-                publish(context, online = true, busy = false, message = "已同步 $count 首电脑曲目")
+    }
+
+    private fun parseRemoteTrackEntry(
+        context: Context,
+        config: Config,
+        obj: JsonObject,
+    ): Pair<String, LibraryTrack>? {
+        val id = obj.string("id") ?: return null
+        val name = obj.string("name").orEmpty()
+        val title = obj.string("title").orEmpty()
+        val artist = obj.string("artist").orEmpty()
+        val album = obj.string("album").orEmpty()
+        val durationMs = obj.long("duration") ?: 0L
+        val url = obj.string("url").orEmpty()
+        if (url.isBlank()) return null
+        val displayTitle = title.ifBlank { name.substringBeforeLast('.', name) }
+        val extension = name.substringAfterLast('.', "").lowercase()
+        val lossless = extension in setOf("flac", "alac", "wav", "aiff", "ape", "wv")
+        val artistNames = splitNames(artist)
+        val albumTitle = album.ifBlank { context.getString(R.string.common_unknown_album) }
+        val albumId = albumIdFor(albumTitle)
+        val genreNames = splitNames(obj.string("genre").orEmpty())
+        val composerNames = splitNames(obj.string("composer").orEmpty())
+        val year = obj.long("year") ?: 0L
+        val metadataJson = buildJsonObject {
+            put("title", displayTitle)
+            if (durationMs > 0) put("duration", durationMs / 1000)
+            put("format", extension)
+            put("codec", extension)
+            put("lossless", lossless)
+            put(
+                "artists",
+                JsonArray(
+                    artistNames.map { artistName ->
+                        buildJsonObject {
+                            put("id", artistIdFor(artistName))
+                            put("name", artistName)
+                        }
+                    },
+                ),
+            )
+            put(
+                "album",
+                buildJsonObject {
+                    put("id", albumId)
+                    put("title", albumTitle)
+                    if (year > 0) put("year", year.toInt())
+                },
+            )
+            if (genreNames.isNotEmpty()) {
+                put(
+                    "genres",
+                    JsonArray(
+                        genreNames.map { genreName ->
+                            buildJsonObject {
+                                put("id", genreIdFor(genreName))
+                                put("name", genreName)
+                            }
+                        },
+                    ),
+                )
             }
-            .onFailure { error ->
-                publish(context, busy = false, message = "同步失败：${error.message}")
+            if (composerNames.isNotEmpty()) {
+                put(
+                    "composers",
+                    JsonArray(
+                        composerNames.map { composerName ->
+                            buildJsonObject {
+                                put("id", composerIdFor(composerName))
+                                put("name", composerName)
+                            }
+                        },
+                    ),
+                )
             }
-        result
+        }.toString()
+        val createdAt = obj.string("createdAt").orEmpty()
+        return id to LibraryTrack(
+            id = REMOTE_PREFIX + id,
+            title = displayTitle,
+            artists = artist.ifBlank { context.getString(R.string.common_unknown_artist) },
+            album = albumTitle,
+            albumId = albumId,
+            artworkKey = null,
+            createdAt = createdAt,
+            updatedAt = createdAt,
+            metadataJson = metadataJson,
+            artworkPath = null,
+            audioPath = absoluteMediaUrl(config.base, url),
+            sortTitle = displayTitle,
+            sortArtists = artist,
+        )
     }
 
     private suspend fun downloadArtwork(config: Config, trackId: String, dir: File): String? {
-        // 本地已有封面就别再问主机，否则每次启动都要把整库封面 RPC 一遍。
         val file = File(dir, "cover-${hash(trackId)}.img")
         if (file.isFile && file.length() > 0) return file.absolutePath
         return runCatching {
@@ -663,13 +715,12 @@ object RemoteMusicLibrary {
                 timeoutMs = 30_000,
                 fingerprint = config.fingerprint,
             )
-            val root = Json.parseToJsonElement(response).jsonObject
+            val root = cacheJson.parseToJsonElement(response).jsonObject
             val thumbnail = root["result"]?.jsonObject?.get("thumbnail")?.jsonPrimitive?.contentOrNull
                 ?.takeIf { it.isNotBlank() }
                 ?: return null
             val url = absoluteMediaUrl(config.base, thumbnail)
-            downloadFile(url, file, config.fingerprint)
-            file.absolutePath
+            if (downloadFile(url, file, config.fingerprint)) file.absolutePath else null
         }.getOrNull()
     }
 
@@ -679,16 +730,16 @@ object RemoteMusicLibrary {
             .executeCancellable(request) { response ->
                 if (!response.isSuccessful) return@executeCancellable false
                 val body = response.body ?: return@executeCancellable false
-                val temp = File(target.parentFile, target.name + ".part")
-                body.byteStream().use { input ->
-                    temp.outputStream().use { output -> input.copyTo(output) }
+                val temp = File(target.parentFile, "${target.name}.${java.util.UUID.randomUUID()}.part")
+                try {
+                    body.byteStream().use { input ->
+                        temp.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    if (temp.length() <= 0) return@executeCancellable false
+                    temp.renameTo(target)
+                } finally {
+                    if (temp.exists()) temp.delete()
                 }
-                if (temp.length() <= 0) {
-                    temp.delete()
-                    return@executeCancellable false
-                }
-                temp.renameTo(target)
-                true
             }
     }.getOrDefault(false)
 
@@ -760,7 +811,7 @@ object RemoteMusicLibrary {
             .executeCancellable(request) { response ->
                 if (!response.isSuccessful) return@executeCancellable ""
                 val text = response.body?.string().orEmpty()
-                Json.parseToJsonElement(text).jsonObject["fingerprint"]
+                cacheJson.parseToJsonElement(text).jsonObject["fingerprint"]
                     ?.jsonPrimitive?.contentOrNull.orEmpty()
             }
     }.getOrDefault("")
@@ -888,7 +939,23 @@ private suspend fun downloadAudio(
                     }
                     val body = response.body ?: return@use
                     val append = existing > 0 && code == 206
-                    if (!append) temp.delete()
+                    if (append) {
+                        // 206 必须从本地已有字节处续起；否则旧片段 + 新内容会拼出损坏音频。
+                        val rangeStart = response.header("Content-Range")
+                            ?.substringAfter("bytes ", "")
+                            ?.substringBefore('-')
+                            ?.trim()
+                            ?.toLongOrNull()
+                        if (rangeStart == null || rangeStart != existing) {
+                            temp.delete()
+                            if (attempt >= 2) return@withContext null
+                            delay(delays[minOf(attempt, delays.size - 1)])
+                            return@use
+                        }
+                    } else {
+                        temp.delete()
+                    }
+                    val bodyLength = body.contentLength()
                     var aborted = false
                     body.byteStream().use { input ->
                         java.io.FileOutputStream(temp, append).use { output ->
@@ -902,6 +969,15 @@ private suspend fun downloadAudio(
                                 if (read < 0) break
                                 output.write(buffer, 0, read)
                             }
+                        }
+                    }
+                    if (!aborted && bodyLength > 0L) {
+                        val expectedLength = (if (append) existing else 0L) + bodyLength
+                        if (temp.length() != expectedLength) {
+                            temp.delete()
+                            if (attempt >= 2) return@withContext null
+                            delay(delays[minOf(attempt, delays.size - 1)])
+                            return@use
                         }
                     }
                     // 用户切歌中断：保留 .part，下次点回来还能续传。

@@ -84,7 +84,7 @@ jobs:
       - name: Unit tests
         run: ./gradlew :sharedLogic:testAndroidHostTest --no-daemon
       - name: Android unit tests
-        run: ./gradlew :androidApp:testDevDebugUnitTest --no-daemon
+        run: ./gradlew :androidApp:testProdDebugUnitTest --no-daemon
       - name: Assemble one signed universal prod release APK
         run: ./gradlew :androidApp:assembleProdRelease -PenableReleaseAbiSplits=false --no-daemon
       - name: Validate one universal APK

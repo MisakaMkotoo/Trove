@@ -4,30 +4,18 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 
-/** 流媒体音质：自动（Wi-Fi 无损、非 Wi-Fi MP3）/ 仅 MP3 / 仅无损。 */
-internal enum class AudioQualityMode(val storageValue: String) {
-    Auto("auto"),
-    Mp3Only("mp3"),
-    LosslessOnly("lossless"),
-    ;
-
-    companion object {
-        fun fromStorage(value: String?): AudioQualityMode =
-            entries.firstOrNull { it.storageValue == value } ?: Auto
-    }
-}
-
-/** 由 MainActivity 写入当前设置；解析播流地址时据此决定请求档位。 */
+/** 由 MainActivity 写入当前设置；解析播流地址时据此决定请求档位与回退链。 */
 internal object AudioQualityRuntime {
     @Volatile
     var mode: AudioQualityMode = AudioQualityMode.Auto
 
-    /** 是否优先请求无损；取不到时会回退 MP3，避免无法播放。 */
-    fun preferLossless(context: Context): Boolean = when (mode) {
-        AudioQualityMode.Mp3Only -> false
-        AudioQualityMode.LosslessOnly -> true
-        AudioQualityMode.Auto -> isWifi(context)
-    }
+    /** 返回当前网络环境下应按顺序尝试的音质 level 列表。 */
+    fun streamLevels(context: Context): List<String> =
+        mode.streamLevels(isWifi(context))
+
+    /** 是否优先请求无损及以上档位；取不到时会按统一回退链降级。 */
+    fun preferLossless(context: Context): Boolean =
+        mode.resolveLevel(isWifi(context)).isLosslessOrAbove
 
     private fun isWifi(context: Context): Boolean {
         val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager

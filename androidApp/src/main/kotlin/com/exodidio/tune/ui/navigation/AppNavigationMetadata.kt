@@ -45,6 +45,7 @@ internal fun AppStackPage.titleRes(destination: AppDestination): Int = when (thi
     AppStackPage.SettingsInsight -> R.string.settings_data_analysis
     AppStackPage.SettingsServiceStatus -> R.string.settings_service_status
     AppStackPage.NeteasePlaylistDetails -> R.string.netease_playlists_title
+    AppStackPage.NeteaseAlbumDetails -> R.string.album_details_title
     AppStackPage.NeteaseArtistDetails -> R.string.netease_artist_detail_title
     AppStackPage.NeteaseRecommendedPlaylists -> R.string.netease_recommended_playlists_title
     AppStackPage.DiscoverSquare -> R.string.discover_square_title

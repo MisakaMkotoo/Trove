@@ -13,7 +13,12 @@ foreach(library avutil swresample avcodec avformat)
     set_target_properties(${library} PROPERTIES IMPORTED_LOCATION "${FFMPEG_ROOT}/lib${library}.so")
 endforeach()
 
-add_library(tune_player SHARED ffmpeg_player.cpp auto_sync_pcm.cpp)
+add_library(tune_player SHARED
+        custom_io_bridge.cpp
+        dsp_and_loudness.cpp
+        slot_decoder.cpp
+        ffmpeg_player.cpp
+        auto_sync_pcm.cpp)
 target_include_directories(tune_player PRIVATE "${FFMPEG_INCLUDE}")
 target_compile_options(tune_player PRIVATE -Oz -ffunction-sections -fdata-sections)
 target_link_options(tune_player PRIVATE -Wl,--gc-sections -Wl,-z,max-page-size=16384)

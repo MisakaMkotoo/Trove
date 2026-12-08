@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.exodidio.tune.R
+import com.exodidio.tune.player.FunFeature
 import com.exodidio.tune.player.FunFeaturesSettings
 import com.exodidio.tune.ui.components.ActionList
 import com.exodidio.tune.ui.components.ActionListContainerStyle
@@ -19,7 +20,7 @@ import com.exodidio.tune.ui.components.TuneSwitch
 @Composable
 internal fun FunFeaturesSettingsContent(
     settings: FunFeaturesSettings,
-    onSettingsChanged: (FunFeaturesSettings) -> Unit,
+    onFeatureChanged: (FunFeature, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -36,10 +37,10 @@ internal fun FunFeaturesSettingsContent(
                         trailingContent = {
                             TuneSwitch(
                                 checked = settings.cassetteMode,
-                                onCheckedChange = { onSettingsChanged(settings.copy(cassetteMode = it)) },
+                                onCheckedChange = { onFeatureChanged(FunFeature.CassetteMode, it) },
                             )
                         },
-                        onClick = { onSettingsChanged(settings.copy(cassetteMode = !settings.cassetteMode)) },
+                        onClick = { onFeatureChanged(FunFeature.CassetteMode, !settings.cassetteMode) },
                     ),
                     ActionListItem(
                         labelRes = R.string.fun_radio_crosstalk_title,
@@ -48,10 +49,10 @@ internal fun FunFeaturesSettingsContent(
                         trailingContent = {
                             TuneSwitch(
                                 checked = settings.radioCrosstalk,
-                                onCheckedChange = { onSettingsChanged(settings.copy(radioCrosstalk = it)) },
+                                onCheckedChange = { onFeatureChanged(FunFeature.RadioCrosstalk, it) },
                             )
                         },
-                        onClick = { onSettingsChanged(settings.copy(radioCrosstalk = !settings.radioCrosstalk)) },
+                        onClick = { onFeatureChanged(FunFeature.RadioCrosstalk, !settings.radioCrosstalk) },
                     ),
                 ),
                 containerStyle = ActionListContainerStyle.Plain,
@@ -68,10 +69,10 @@ internal fun FunFeaturesSettingsContent(
                         trailingContent = {
                             TuneSwitch(
                                 checked = settings.vinylRingWear,
-                                onCheckedChange = { onSettingsChanged(settings.copy(vinylRingWear = it)) },
+                                onCheckedChange = { onFeatureChanged(FunFeature.VinylRingWear, it) },
                             )
                         },
-                        onClick = { onSettingsChanged(settings.copy(vinylRingWear = !settings.vinylRingWear)) },
+                        onClick = { onFeatureChanged(FunFeature.VinylRingWear, !settings.vinylRingWear) },
                     ),
                     ActionListItem(
                         labelRes = R.string.fun_gyro_knob_title,
@@ -80,10 +81,10 @@ internal fun FunFeaturesSettingsContent(
                         trailingContent = {
                             TuneSwitch(
                                 checked = settings.gyroSheenAndKnobDetent,
-                                onCheckedChange = { onSettingsChanged(settings.copy(gyroSheenAndKnobDetent = it)) },
+                                onCheckedChange = { onFeatureChanged(FunFeature.GyroSheenAndKnobDetent, it) },
                             )
                         },
-                        onClick = { onSettingsChanged(settings.copy(gyroSheenAndKnobDetent = !settings.gyroSheenAndKnobDetent)) },
+                        onClick = { onFeatureChanged(FunFeature.GyroSheenAndKnobDetent, !settings.gyroSheenAndKnobDetent) },
                     ),
                     ActionListItem(
                         labelRes = R.string.fun_lyrics_gravity_title,
@@ -92,10 +93,10 @@ internal fun FunFeaturesSettingsContent(
                         trailingContent = {
                             TuneSwitch(
                                 checked = settings.lyricsGravity,
-                                onCheckedChange = { onSettingsChanged(settings.copy(lyricsGravity = it)) },
+                                onCheckedChange = { onFeatureChanged(FunFeature.LyricsGravity, it) },
                             )
                         },
-                        onClick = { onSettingsChanged(settings.copy(lyricsGravity = !settings.lyricsGravity)) },
+                        onClick = { onFeatureChanged(FunFeature.LyricsGravity, !settings.lyricsGravity) },
                     ),
                     ActionListItem(
                         labelRes = R.string.fun_card_inspect_title,
@@ -104,10 +105,10 @@ internal fun FunFeaturesSettingsContent(
                         trailingContent = {
                             TuneSwitch(
                                 checked = settings.cardInspectPreview,
-                                onCheckedChange = { onSettingsChanged(settings.copy(cardInspectPreview = it)) },
+                                onCheckedChange = { onFeatureChanged(FunFeature.CardInspectPreview, it) },
                             )
                         },
-                        onClick = { onSettingsChanged(settings.copy(cardInspectPreview = !settings.cardInspectPreview)) },
+                        onClick = { onFeatureChanged(FunFeature.CardInspectPreview, !settings.cardInspectPreview) },
                     ),
                 ),
                 containerStyle = ActionListContainerStyle.Plain,

@@ -352,7 +352,16 @@ internal object NeteaseWriteApi {
                     retry = false,
                     forceWeapi = true,
                 )
-                parseSimpleWriteResponse(root)
+                try {
+                    parseSimpleWriteResponse(root)
+                } catch (err: NeteaseWriteException.ServerError) {
+                    // 501：该歌单已收藏（服务端不给 message）。按成功处理，让上层把收藏回显同步回来。
+                    if (subscribe && err.code == 501) {
+                        Log.d("NeteaseWrite", "subscribePlaylist id=$playlistId already subscribed (501)")
+                        return@runCatching Unit
+                    }
+                    throw err
+                }
                 Log.d("NeteaseWrite", "subscribePlaylist id=$playlistId subscribe=$subscribe via=weapi")
                 Unit
             }.onFailure { err ->

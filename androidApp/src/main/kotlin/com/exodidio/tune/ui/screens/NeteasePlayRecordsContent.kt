@@ -64,6 +64,7 @@ import com.exodidio.tune.ui.components.LocalReduceMotion
 import com.exodidio.tune.ui.components.MaterialSymbol
 import com.exodidio.tune.ui.components.MaterialSymbols
 import com.exodidio.tune.ui.components.ReportLazyListHeaderScroll
+import com.exodidio.tune.ui.components.TuneSegmentedTabBar
 import com.exodidio.tune.ui.components.TrackContextBottomSheetRequest
 import com.exodidio.tune.ui.components.TrackContextMenu
 import com.exodidio.tune.ui.components.TrackContextMenuActions
@@ -201,25 +202,17 @@ internal fun NeteasePlayRecordsContent(
         }
 
         item(key = "records_main_tabs") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                RecordTabChip(
-                    label = stringResource(R.string.mine_recent_section),
-                    selected = selectedMainTab == 0,
-                    onClick = { selectedMainTab = 0 },
-                    modifier = Modifier.weight(1f),
-                )
-                RecordTabChip(
-                    label = stringResource(R.string.mine_cloud_records_title),
-                    selected = selectedMainTab == 1,
-                    onClick = { selectedMainTab = 1 },
-                    modifier = Modifier.weight(1f),
-                )
-            }
+            // 主 tab 与其它页面统一：液态玻璃模式走胶囊分段栏。
+            TuneSegmentedTabBar(
+                tabs = listOf(
+                    stringResource(R.string.mine_recent_section),
+                    stringResource(R.string.mine_cloud_records_title),
+                ),
+                selectedIndex = selectedMainTab,
+                onSelect = { selectedMainTab = it },
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                tabTestTagPrefix = "play-records-main-tab",
+            )
         }
 
         item(key = "records_cloud_subtabs") {
@@ -325,19 +318,6 @@ internal fun NeteasePlayRecordsContent(
                                 },
                                 onMoreClick = { contextTrackId = track.id },
                                 onLongClick = { contextTrackId = track.id },
-                                trailingContent = {
-                                    IconButton(
-                                        onClick = { contextTrackId = track.id },
-                                        modifier = Modifier.width(38.dp).height(48.dp),
-                                    ) {
-                                        MaterialSymbol(
-                                            symbol = MaterialSymbols.MoreVert,
-                                            contentDescription = stringResource(R.string.album_row_more_options),
-                                            size = 20.dp,
-                                            tint = colors.textMuted,
-                                        )
-                                    }
-                                },
                             )
                         },
                     )
@@ -455,19 +435,6 @@ internal fun NeteasePlayRecordsContent(
                                 },
                                 onMoreClick = { contextTrackId = track.id },
                                 onLongClick = { contextTrackId = track.id },
-                                trailingContent = {
-                                    IconButton(
-                                        onClick = { contextTrackId = track.id },
-                                        modifier = Modifier.width(38.dp).height(48.dp),
-                                    ) {
-                                        MaterialSymbol(
-                                            symbol = MaterialSymbols.MoreVert,
-                                            contentDescription = stringResource(R.string.album_row_more_options),
-                                            size = 20.dp,
-                                            tint = colors.textMuted,
-                                        )
-                                    }
-                                },
                             )
                         },
                     )

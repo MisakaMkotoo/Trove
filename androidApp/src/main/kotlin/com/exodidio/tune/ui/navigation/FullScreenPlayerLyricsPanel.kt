@@ -1,43 +1,19 @@
 package com.exodidio.tune.ui.navigation
 
-import android.content.Context
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
-import android.view.Surface
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.exponentialDecay
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -57,51 +33,32 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.preferredFrameRate
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.exodidio.tune.R
 import com.exodidio.tune.lyrics.LyricOffsetStore
-import com.exodidio.tune.lyrics.LyricsGravitySolver
 import com.exodidio.tune.ui.components.LocalReduceMotion
-import com.exodidio.tune.ui.theme.LocalTuneColors
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.abs
-import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 @Composable
@@ -164,13 +121,14 @@ internal fun FullScreenPlayerLyricsPanel(
     val lyricOffsets by LyricOffsetStore.offsets.collectAsStateWithLifecycle()
     val lyricOffsetMs = lyricOffsets[trackId] ?: 0L
     val effectivePendingSeekMs = pendingSeekPositionMs?.let { (it - lyricOffsetMs).coerceAtLeast(0L) }
-    // 每次重绘都投最高刷新率：ARR 默认会把无触摸的自动滚动压到 60Hz。
+    // 播放中投最高刷新率（ARR 默认会把无触摸的自动滚动压到 60Hz）；暂停时不需要逐帧扫亮，降到 60。
     val view = LocalView.current
     val maxRefreshRate = remember(view) { view.display?.supportedModes?.maxByOrNull { it.refreshRate }?.refreshRate ?: 120f }
+    val targetFrameRate = if (isPlaying) maxRefreshRate else 60f
     Box(
         modifier = modifier
             .clipToBounds()
-            .preferredFrameRate(maxRefreshRate)
+            .preferredFrameRate(targetFrameRate)
             .pointerInput(Unit) {
                 // 只有没被歌词文字消费的点击才会到这里：行间、短句右侧、上下留白。
                 detectTapGestures { onShowControls() }
@@ -184,16 +142,16 @@ internal fun FullScreenPlayerLyricsPanel(
                 Modifier.fillMaxSize().padding(horizontal = LyricsContentHorizontalInset),
             )
             syncedLines.isNotEmpty() -> SyncedLyricsList(
-                trackId,
-                syncedLines,
-                position,
-                initialPositionMs,
-                lyricOffsetMs,
-                effectivePendingSeekMs,
-                seekRequestId,
-                { lineMs -> onSeek((lineMs + lyricOffsetMs).coerceAtLeast(0L)) },
-                Modifier.fillMaxSize(),
-                translationVisible,
+                trackId = trackId,
+                lines = syncedLines,
+                position = position,
+                initialPositionMs = initialPositionMs,
+                lyricOffsetMs = lyricOffsetMs,
+                pendingSeekPositionMs = effectivePendingSeekMs,
+                seekRequestId = seekRequestId,
+                onSeek = { lineMs -> onSeek((lineMs + lyricOffsetMs).coerceAtLeast(0L)) },
+                modifier = Modifier.fillMaxSize(),
+                translationVisible = translationVisible,
                 isPlaying = isPlaying,
                 springStrength = springStrength,
                 browseIdleReturnMs = browseIdleReturnMs,
@@ -206,9 +164,9 @@ internal fun FullScreenPlayerLyricsPanel(
                 lyricsGravityEnabled = lyricsGravityEnabled,
             )
             else -> PlainLyricsList(
-                parsedLines,
-                Modifier.fillMaxSize(),
-                translationVisible,
+                lines = parsedLines,
+                modifier = Modifier.fillMaxSize(),
+                translationVisible = translationVisible,
                 bottomInsetPx = bottomInsetPx,
                 fullscreen = fullscreen,
                 fontScale = fontScale,
@@ -241,53 +199,6 @@ internal fun FullScreenPlayerLyricsPanel(
 }
 
 @Composable
-private fun LyricsLoadingState(modifier: Modifier) {
-    val colors = LocalTuneColors.current
-    val reduceMotion = LocalReduceMotion.current
-    if (reduceMotion) {
-        Column(modifier = modifier.padding(top = 24.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)) {
-            listOf(280.dp, 108.dp, 238.dp, 84.dp, 264.dp).forEach { width ->
-                Box(
-                    Modifier
-                        .height(20.dp)
-                        .width(width)
-                        .background(colors.foregroundSubtle.copy(alpha = .10f), RoundedCornerShape(8.dp))
-                        .testTag("lyrics_loading_skeleton"),
-                )
-            }
-        }
-    } else {
-        val transition = rememberInfiniteTransition(label = "lyrics-loading")
-        val shimmerOffset by transition.animateFloat(
-            initialValue = -220f,
-            targetValue = 500f,
-            animationSpec = infiniteRepeatable(tween(1_700, easing = LinearEasing), RepeatMode.Restart),
-            label = "lyrics-loading-shimmer",
-        )
-        val shimmer = Brush.linearGradient(
-            colors = listOf(
-                colors.foregroundSubtle.copy(alpha = .08f),
-                colors.foregroundSubtle.copy(alpha = .16f),
-                colors.foregroundSubtle.copy(alpha = .08f),
-            ),
-            start = Offset(shimmerOffset - 220f, 0f),
-            end = Offset(shimmerOffset, 0f),
-        )
-        Column(modifier = modifier.padding(top = 24.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)) {
-            listOf(280.dp, 108.dp, 238.dp, 84.dp, 264.dp).forEach { width ->
-                Box(
-                    Modifier
-                        .height(20.dp)
-                        .width(width)
-                        .background(shimmer, RoundedCornerShape(8.dp))
-                        .testTag("lyrics_loading_skeleton"),
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun SyncedLyricsList(
     trackId: String,
     lines: List<PlayerLyricLine>,
@@ -311,9 +222,6 @@ private fun SyncedLyricsList(
     lyricsGravityEnabled: Boolean = false,
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
-    val context = LocalContext.current
-    val view = LocalView.current
-    val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     var viewportHeightPx by remember { mutableIntStateOf(0) }
@@ -330,8 +238,8 @@ private fun SyncedLyricsList(
     var followCompletedRun by remember(lines) { mutableIntStateOf(0) }
     var transitioning by remember(lines) { mutableStateOf(false) }
     var transitionIndex by remember(lines) { mutableIntStateOf(0) }
-    var transitionElapsedMs by remember { mutableFloatStateOf(0f) }
-    var transitionStiffness by remember { mutableFloatStateOf(LyricFollowStiffness) }
+    var transitionElapsedMs by remember(lines) { mutableFloatStateOf(0f) }
+    var transitionStiffness by remember(lines) { mutableFloatStateOf(LyricFollowStiffness) }
     // 过渡以屏幕 Y 为状态：行高变化时目标按实时前缀高度重算，切换翻译不会跳。
     var transitionLaunchScreenY by remember(lines) { mutableStateOf<FloatArray?>(null) }
     // 布局期回填的实测行高与屏幕 Y；只在主线程布局/事件中读写，不参与重组。
@@ -339,13 +247,6 @@ private fun SyncedLyricsList(
     val placedScreenYs = remember(lines) { FloatArray(lines.size) }
     val edgeRangePx = with(density) { 60.dp.toPx() }
     val maskPaints = remember { VerticalMaskPaints() }
-    val edgeFadeStops = listOf(
-        0.00f to 0.00f,
-        0.20f to 0.15f,
-        0.45f to 0.40f,
-        0.70f to 0.75f,
-        1.00f to 1.00f,
-    )
     val rowBottomPaddingPx = with(density) { 10.dp.roundToPx() }
     var hasPositionedInitialLine by remember(lines) { mutableStateOf(false) }
     var previousActiveIndex by remember(lines) { mutableStateOf<Int?>(null) }
@@ -403,23 +304,12 @@ private fun SyncedLyricsList(
     }
     val secondaryBaseStyle = MaterialTheme.typography.bodyLarge
     val secondaryStyle = remember(secondaryBaseStyle, fontScale) { secondaryBaseStyle.scaledBy(fontScale) }
-    val gravityBlockStyle = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
     val textMeasurer = rememberTextMeasurer()
-    val gravitySolver = remember(trackId, density.density) {
-        LyricsGravitySolver(maxBlocks = 56, pixelsPerDp = density.density)
-    }
-    val gravityLayouts = remember(gravitySolver) { HashMap<Long, TextLayoutResult>() }
-    val gravityWakeChannel = remember(gravitySolver) { Channel<Unit>(Channel.CONFLATED) }
-    var gravityRenderVersion by remember(gravitySolver) { mutableIntStateOf(0) }
-    var lastGravityActiveIndex by remember(gravitySolver, lines, lyricsGravityEnabled) {
-        mutableIntStateOf(-1)
-    }
-    var lastSensorGravityX by remember { mutableFloatStateOf(0f) }
-    var lastSensorGravityY by remember { mutableFloatStateOf(Float.NaN) }
-    val latestBottomInsetPx by rememberUpdatedState(bottomInsetPx)
-    val pillPadHPx = with(density) { 12.dp.roundToPx() }
-    val pillPadVPx = with(density) { 6.dp.roundToPx() }
-    val horizInsetPx = with(density) { LyricsContentHorizontalInset.roundToPx() }
+    val gravityBridge = rememberLyricsGravityBridgeState(
+        trackId = trackId,
+        lines = lines,
+        lyricsGravityEnabled = lyricsGravityEnabled,
+    )
     val rowTextWidthPx = with(density) {
         (viewportWidthPx - LyricsContentHorizontalInset.roundToPx() * 2).coerceAtLeast(0)
     }
@@ -615,10 +505,10 @@ private fun SyncedLyricsList(
                     wasBackgrounded = true
                 }
                 Lifecycle.Event.ON_PAUSE -> {
-                    pausedAtMs = android.os.SystemClock.elapsedRealtime()
+                    pausedAtMs = SystemClock.elapsedRealtime()
                 }
                 Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
-                    val now = android.os.SystemClock.elapsedRealtime()
+                    val now = SystemClock.elapsedRealtime()
                     val longPause = pausedAtMs > 0L && now - pausedAtMs > 500L
                     if (wasBackgrounded || (event == Lifecycle.Event.ON_RESUME && longPause)) {
                         wasBackgrounded = false
@@ -658,26 +548,10 @@ private fun SyncedLyricsList(
         scrollMode = LyricsScrollMode.Follow
         anchorIndex = 0
         anchorScreenY = prefixTop(0) - followTargetScroll(0)
-        gravitySolver.clear()
-        gravityLayouts.clear()
-        lastGravityActiveIndex = latestActiveIndex
-        gravityRenderVersion += 1
+        gravityBridge.reset(latestActiveIndex)
     }
     LaunchedEffect(trackId) {
         resetToStart()
-    }
-    LaunchedEffect(gravitySolver) {
-        if (!lastSensorGravityY.isNaN()) {
-            gravitySolver.setGravity(lastSensorGravityX, lastSensorGravityY)
-        }
-    }
-    LaunchedEffect(lyricsGravityEnabled) {
-        if (!lyricsGravityEnabled) {
-            gravitySolver.clear()
-            gravityLayouts.clear()
-            lastGravityActiveIndex = -1
-            gravityRenderVersion += 1
-        }
     }
     LaunchedEffect(trackId) {
         snapshotFlow { displayedPositionNow() }.collect { positionMs ->
@@ -731,19 +605,13 @@ private fun SyncedLyricsList(
 
     LaunchedEffect(seekRequestId) {
         if (seekRequestId > 0L && activeIndex >= 0) {
-            // Handle every slider seek as its own positioning command. Do not
-            // depend on the regular active-line follower: it intentionally
-            // respects browse mode after a previous scroll.
             isBrowsing = false
             selectedLineIndex = null
             forceFollowReturn = false
             consumedForegroundReturnNonce = foregroundReturnNonce
             foregroundReturnSnapUntilMs = 0L
             if (lyricsGravityEnabled) {
-                gravitySolver.clear()
-                gravityLayouts.clear()
-                lastGravityActiveIndex = latestActiveIndex
-                gravityRenderVersion += 1
+                gravityBridge.reset(latestActiveIndex)
             }
             animateToActiveLine(activeIndex, LyricSeekStiffness)
             hasPositionedInitialLine = true
@@ -756,7 +624,6 @@ private fun SyncedLyricsList(
         val target = if (translationVisible) 1f else 0f
         val from = translationProgress.value
         if (from == target) return@LaunchedEffect
-        // 手动翻动歌词后切翻译：复用统一的“回焦点”路径，避免与常规跟随并行触发两次动画。
         if (isBrowsing) {
             isBrowsing = false
             forceFollowReturn = true
@@ -768,8 +635,6 @@ private fun SyncedLyricsList(
         translationProgress.animateTo(target, tween(durationMillis = 240, easing = FastOutSlowInEasing))
     }
 
-    // 浏览歌词时不再显示当前行、也不跟随；手指离开后静止设定时长回到跟随状态。
-    // isUserDragging 参与 key：按住期间的计时会被取消，避免手指还在屏上就被切回 Follow。
     LaunchedEffect(browseIdleVersion, isBrowsing, isUserDragging, browseIdleReturnMs) {
         if (!isBrowsing || isUserDragging) return@LaunchedEffect
         delay(browseIdleReturnMs.coerceAtLeast(500L))
@@ -778,9 +643,6 @@ private fun SyncedLyricsList(
         forceFollowReturn = true
     }
 
-    // Keep the tapped line in view and move it into the active slot before
-    // seeking. This avoids the abrupt focus jump that otherwise occurs after
-    // a listener has manually browsed away from the current lyric.
     LaunchedEffect(selectedLineIndex) {
         val selectedIndex = selectedLineIndex ?: return@LaunchedEffect
         isFollowingSelectedLine = true
@@ -810,7 +672,7 @@ private fun SyncedLyricsList(
     ) {
         if (activeIndex < 0 || isBrowsing || selectedLineIndex != null || isFollowingSelectedLine) return@LaunchedEffect
         awaitMeasuredHeights()
-        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val nowMs = SystemClock.elapsedRealtime()
         val hasPendingReturn = foregroundReturnNonce > consumedForegroundReturnNonce
         val snapForForeground = shouldSnapLyricsForForegroundReturn(
             hasPendingReturn = hasPendingReturn,
@@ -832,224 +694,23 @@ private fun SyncedLyricsList(
         previousActiveIndex = activeIndex
     }
     LaunchedEffect(lines, fontScale) {
-        // Let row/text measurements settle without resetting browse or tap-to-seek state.
         withFrameNanos { }
         withFrameNanos { }
         if (hasPositionedInitialLine && !isBrowsing && selectedLineIndex == null && activeIndex >= 0 &&
             isRowVisible(activeIndex)
         ) startFollow(activeIndex, snap = true)
     }
-    LaunchedEffect(activeIndex, lines, lyricsGravityEnabled, gravitySolver, viewportWidthPx, viewportHeightPx) {
-        if (!lyricsGravityEnabled || activeIndex < 0 || viewportWidthPx <= 0 || viewportHeightPx <= 0) return@LaunchedEffect
-        if (lastGravityActiveIndex < 0) {
-            lastGravityActiveIndex = activeIndex
-            return@LaunchedEffect
-        }
-        if (activeIndex > lastGravityActiveIndex) {
-            if (activeIndex - lastGravityActiveIndex <= 2) {
-                val maxTextW = (viewportWidthPx - horizInsetPx * 2 - pillPadHPx * 2).coerceAtLeast(80)
-                val floorHeight = (viewportHeightPx - latestBottomInsetPx).coerceAtLeast(120f)
-                for (idx in lastGravityActiveIndex until activeIndex) {
-                    val line = lines.getOrNull(idx) ?: continue
-                    if (line.isCountdown || line.primary.isBlank()) continue
-                    val layout = textMeasurer.measure(
-                        text = AnnotatedString(line.primary),
-                        style = gravityBlockStyle,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        constraints = Constraints(maxWidth = maxTextW),
-                    )
-                    val pillW = (layout.size.width + pillPadHPx * 2).toFloat().coerceAtLeast(48f)
-                    val pillH = (layout.size.height + pillPadVPx * 2).toFloat().coerceAtLeast(28f)
-                    val maxY = (floorHeight - pillH).coerceAtLeast(0f)
-                    val startY = placedScreenYs.getOrElse(idx) { focusScreenY(idx) }.coerceIn(0f, maxY)
-                    val startX = if (line.alignEnd) {
-                        (viewportWidthPx - horizInsetPx - pillW).coerceAtLeast(8f)
-                    } else {
-                        horizInsetPx.toFloat()
-                    }
-                    gravitySolver.spawnBlock(
-                        lineIndex = idx,
-                        text = line.primary,
-                        startX = startX,
-                        startY = startY,
-                        width = pillW,
-                        height = pillH,
-                        viewportWidth = viewportWidthPx.toFloat(),
-                    )
-                    gravitySolver.blocks.lastOrNull()?.let { spawned ->
-                        gravityLayouts[spawned.id] = layout
-                    }
-                }
-                val activeIds = gravitySolver.blocks.mapTo(HashSet()) { it.id }
-                gravityLayouts.keys.retainAll(activeIds)
-                gravityWakeChannel.trySend(Unit)
-                gravityRenderVersion += 1
-            } else {
-                gravitySolver.clear()
-                gravityLayouts.clear()
-                gravityRenderVersion += 1
-            }
-        } else if (activeIndex < lastGravityActiveIndex) {
-            gravitySolver.clear()
-            gravityLayouts.clear()
-            gravityRenderVersion += 1
-        }
-        lastGravityActiveIndex = activeIndex
-    }
-    LaunchedEffect(bottomInsetPx, gravitySolver, lyricsGravityEnabled, viewportHeightPx) {
-        if (!lyricsGravityEnabled || viewportHeightPx <= 0) return@LaunchedEffect
-        val simHeight = (viewportHeightPx - bottomInsetPx).coerceAtLeast(120f)
-        if (gravitySolver.onFloorBoundsChanging(simHeight)) {
-            gravityWakeChannel.trySend(Unit)
-        }
-    }
-    LaunchedEffect(lyricsGravityEnabled, gravitySolver, viewportWidthPx, viewportHeightPx) {
-        if (!lyricsGravityEnabled || viewportWidthPx <= 0 || viewportHeightPx <= 0) return@LaunchedEffect
-        while (true) {
-            if (!gravitySolver.hasAwakeBlocks()) {
-                gravityWakeChannel.receive()
-                continue
-            }
-            var lastNanos = 0L
-            while (gravitySolver.hasAwakeBlocks()) {
-                withFrameNanos { frameNanos ->
-                    if (lastNanos != 0L) {
-                        val dtSec = (frameNanos - lastNanos) / 1_000_000_000f
-                        val simHeight = (viewportHeightPx - latestBottomInsetPx).coerceAtLeast(120f)
-                        gravitySolver.step(dtSec, viewportWidthPx.toFloat(), simHeight)
-                        gravityRenderVersion += 1
-                    }
-                    lastNanos = frameNanos
-                }
-            }
-        }
-    }
-    DisposableEffect(context, view, lyricsGravityEnabled, reduceMotion, density.density, gravitySolver) {
-        if (!lyricsGravityEnabled || reduceMotion) {
-            return@DisposableEffect onDispose {}
-        }
-        val manager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        if (manager == null) {
-            return@DisposableEffect onDispose {}
-        }
-        val gravitySensor = manager.getDefaultSensor(Sensor.TYPE_GRAVITY)
-        val linearSensor = manager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
-        val accelFallback = if (gravitySensor == null) manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) else null
-        if (gravitySensor == null && accelFallback == null) {
-            return@DisposableEffect onDispose {}
-        }
-
-        val fullGravityPx = with(density) { 920.dp.toPx() }
-        var hasLowPassGravity = false
-        var lpGx = 0f
-        var lpGy = 9.81f
-        var lastLinearEventNs = 0L
-        var lastHapticAtMs = 0L
-
-        fun toScreenAxes(sx: Float, sy: Float): Pair<Float, Float> {
-            return when (view.display?.rotation ?: Surface.ROTATION_0) {
-                Surface.ROTATION_90 -> sy to -sx
-                Surface.ROTATION_180 -> sx to -sy
-                Surface.ROTATION_270 -> -sy to sx
-                else -> -sx to sy
-            }
-        }
-
-        fun updateGravityFromSensor(rawGx: Float, rawGy: Float) {
-            val (screenGx, screenGy) = toScreenAxes(rawGx, rawGy)
-            val planeMag = hypot(screenGx, screenGy)
-            // When laid nearly flat on a table (< ~9°), blend a gentle downward component so lines still drift to the bottom.
-            val flatFactor = ((1.6f - planeMag) / 1.6f).coerceIn(0f, 1f)
-            val effectiveGy = screenGy + flatFactor * 2.8f
-            val gxPx = (screenGx / 9.81f) * fullGravityPx
-            val gyPx = (effectiveGy / 9.81f) * fullGravityPx
-            lastSensorGravityX = gxPx
-            lastSensorGravityY = gyPx
-            val wasAwake = gravitySolver.hasAwakeBlocks()
-            gravitySolver.setGravity(axPxPerSec2 = gxPx, ayPxPerSec2 = gyPx)
-            if (!wasAwake && gravitySolver.hasAwakeBlocks()) {
-                gravityWakeChannel.trySend(Unit)
-            }
-        }
-
-        fun applyLinearAccelerationSample(rawAx: Float, rawAy: Float, timestampNs: Long) {
-            if (gravitySolver.blocks.isEmpty()) {
-                lastLinearEventNs = timestampNs
-                return
-            }
-            val (screenAx, screenAy) = toScreenAxes(rawAx, rawAy)
-            val linMag = hypot(screenAx, screenAy)
-            val dtSensor = if (lastLinearEventNs != 0L) {
-                ((timestampNs - lastLinearEventNs) / 1_000_000_000f).coerceIn(0.005f, 0.035f)
-            } else {
-                0.02f
-            }
-            lastLinearEventNs = timestampNs
-            if (linMag <= 1.45f) return
-
-            val excessScale = (linMag - 1.45f) / linMag
-            val impulseScale = (fullGravityPx / 9.81f) * 1.45f * dtSensor * excessScale
-            val angNoise = if (linMag > 8.0f) ((linMag - 8.0f) * 0.25f).coerceAtMost(4.5f) else 0f
-            val wasAwake = gravitySolver.hasAwakeBlocks()
-            gravitySolver.applyLinearImpulse(
-                dvxPxPerSec = screenAx * impulseScale,
-                dvyPxPerSec = screenAy * impulseScale,
-                angularNoiseFactor = angNoise,
-            )
-            if (!wasAwake && gravitySolver.hasAwakeBlocks()) {
-                gravityWakeChannel.trySend(Unit)
-            }
-            if (linMag > 14f) {
-                val nowMs = android.os.SystemClock.elapsedRealtime()
-                if (nowMs - lastHapticAtMs > 420L) {
-                    lastHapticAtMs = nowMs
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                }
-            }
-        }
-
-        val listener = object : SensorEventListener {
-            override fun onSensorChanged(event: SensorEvent) {
-                when (event.sensor.type) {
-                    Sensor.TYPE_GRAVITY -> {
-                        updateGravityFromSensor(event.values[0], event.values[1])
-                    }
-                    Sensor.TYPE_LINEAR_ACCELERATION -> {
-                        applyLinearAccelerationSample(event.values[0], event.values[1], event.timestamp)
-                    }
-                    Sensor.TYPE_ACCELEROMETER -> {
-                        val ax = event.values[0]
-                        val ay = event.values[1]
-                        if (!hasLowPassGravity) {
-                            lpGx = ax
-                            lpGy = ay
-                            hasLowPassGravity = true
-                        } else {
-                            val alpha = 0.82f
-                            lpGx = alpha * lpGx + (1f - alpha) * ax
-                            lpGy = alpha * lpGy + (1f - alpha) * ay
-                        }
-                        updateGravityFromSensor(lpGx, lpGy)
-                        applyLinearAccelerationSample(ax - lpGx, ay - lpGy, event.timestamp)
-                    }
-                }
-            }
-
-            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
-        }
-        if (gravitySensor != null) {
-            manager.registerListener(listener, gravitySensor, SensorManager.SENSOR_DELAY_GAME)
-            if (linearSensor != null) {
-                manager.registerListener(listener, linearSensor, SensorManager.SENSOR_DELAY_GAME)
-            }
-        } else {
-            manager.registerListener(listener, accelFallback, SensorManager.SENSOR_DELAY_GAME)
-        }
-        onDispose {
-            manager.unregisterListener(listener)
-        }
-    }
+    LyricsGravityBridgeEffects(
+        state = gravityBridge,
+        lines = lines,
+        activeIndex = activeIndex,
+        lyricsGravityEnabled = lyricsGravityEnabled,
+        viewportWidthPx = viewportWidthPx,
+        viewportHeightPx = viewportHeightPx,
+        bottomInsetPx = bottomInsetPx,
+        placedScreenYs = placedScreenYs,
+        focusScreenY = ::focusScreenY,
+    )
     Box(
         modifier = modifier
             .clipToBounds()
@@ -1066,8 +727,6 @@ private fun SyncedLyricsList(
                         isBrowsing = true
                         browseIdleVersion += 1
                         flingJobState.value?.cancel()
-                        // 先按起手位置那一行的当前画面坐标取滚动量，再收尾过渡；
-                        // 否则拿到的是过渡终点，列表会瞬跳一下。
                         val grabRow = rowIndexAtScreenY(startOffset.y)
                         browseScroll = clampScroll(prefixTop(grabRow) - rowScreenYAt(grabRow))
                         finishTransition()
@@ -1085,8 +744,6 @@ private fun SyncedLyricsList(
                 ) { change, dragAmount ->
                     change.consume()
                     velocityTracker.addPosition(change.uptimeMillis, change.position)
-                    // 同一组触摸不抬手时，每次真实换向都重新响应：
-                    // 手指下滑（上翻）→ 唤出控件；手指上滑（下翻）→ 隐藏控件、进入全屏。
                     when (directionGate.onDrag(change.position.y, dragAmount, change.uptimeMillis)) {
                         1 -> onShowControls()
                         -1 -> onHideControls()
@@ -1104,274 +761,103 @@ private fun SyncedLyricsList(
                     drawLyricsEdgeFade(
                         bottomCutoff = cutoff,
                         edgeRange = edgeRangePx,
-                        edgeFadeStops = edgeFadeStops,
+                        edgeFadeStops = LyricsEdgeFadeStops,
                         maskPaints = maskPaints,
                     ) {
-                        // 顶部与截止线以下硬裁切：滚出顶部和超长当前行都不越界绘制。
                         clipRect(top = 0f, bottom = cutoff) { this@drawWithContent.drawContent() }
                     }
                 },
         ) {
-        Layout(
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag("synced_lyrics_list"),
-            content = {
-                lines.forEachIndexed { index, line ->
-                    SyncedLyricRow(
-                        line = line,
-                        fullscreen = fullscreen,
-                        translationProgress = { translationProgress.value },
-                        translationHeightPx = translationLineHeightsPx.getOrElse(index) { 0 },
-                        words = line.words,
-                        clock = lyricClock,
-                        textWidthPx = rowTextWidthPx,
-                        distance = if (activeIndex >= 0) abs(index - activeIndex) else Int.MAX_VALUE,
-                        fontScale = fontScale,
-                        hiddenAsFallen = lyricsGravityEnabled && activeIndex >= 0 && index < activeIndex,
-                        onClick = {
-                            if (!line.isCountdown && isLyricRowClickableWithinViewport(
-                                    rowTopY = placedScreenYs.getOrElse(index) { 0f },
-                                    rowHeightPx = measuredHeights.getOrElse(index) { 0 },
-                                    viewportHeightPx = viewportHeightPx,
-                                    bottomInsetPx = bottomInsetPx,
-                                )
-                            ) {
-                                isBrowsing = false
-                                activeIndexWhenLineSelected = activeIndex
-                                selectedLineAnimationComplete = false
-                                isFollowingSelectedLine = true
-                                selectedLineIndex = index
-                                onSeekInteraction()
-                                onSeek((line.timestampSeconds!! * 1_000).toLong())
-                            }
-                        },
-                    )
-                }
-            },
-        ) { measurables, constraints ->
-            // 一次测量拿到所有行高：前缀高度、锚点定位都在同一帧完成。
-            val insetPx = LyricsContentHorizontalInset.roundToPx()
-            val childWidth = (constraints.maxWidth - insetPx * 2).coerceAtLeast(0)
-            val heights = IntArray(measurables.size)
-            val placeables = measurables.mapIndexed { index, measurable ->
-                measurable.measure(
-                    Constraints(maxWidth = childWidth, minHeight = 0, maxHeight = Constraints.Infinity),
-                ).also { heights[index] = it.height }
-            }
-            heights.copyInto(measuredHeights, 0, 0, minOf(heights.size, measuredHeights.size))
-            val bottomSpacer = (constraints.maxHeight - rowBottomPaddingPx).coerceAtLeast(0)
-            val maxScroll = (heights.sum() + topInsetPx + bottomSpacer - constraints.maxHeight)
-                .coerceAtLeast(0).toFloat()
-            val baseScroll = when (scrollMode) {
-                LyricsScrollMode.Browse -> browseScroll
-                LyricsScrollMode.Follow -> prefixTop(anchorIndex) - anchorScreenY
-            }.coerceIn(0f, maxScroll)
-            val launchScreenY = transitionLaunchScreenY
-            val chaseElapsedSec = transitionElapsedMs / 1_000f
-            layout(constraints.maxWidth, constraints.maxHeight) {
-                var top = 0
-                placeables.forEachIndexed { index, placeable ->
-                    val screenY = if (transitioning && launchScreenY != null) {
-                        val start = launchScreenY.getOrElse(index) { topInsetPx + top - baseScroll }
-                        val distance = (index - transitionIndex).coerceAtLeast(0)
-                        val progress = springStepResponse(
-                            chaseStiffness(transitionStiffness, distance),
-                            chaseElapsedSec,
+            Layout(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("synced_lyrics_list"),
+                content = {
+                    lines.forEachIndexed { index, line ->
+                        // 距离 >= LyricTrailMaxRows 的远端行共享相同透明度与弹簧，钳位后换行不再触发全列表重组。
+                        val clampedDistance = if (activeIndex >= 0) {
+                            minOf(abs(index - activeIndex), LyricTrailMaxRows)
+                        } else {
+                            Int.MAX_VALUE
+                        }
+                        SyncedLyricRow(
+                            line = line,
+                            fullscreen = fullscreen,
+                            translationProgress = { translationProgress.value },
+                            translationHeightPx = translationLineHeightsPx.getOrElse(index) { 0 },
+                            words = line.words,
+                            clock = lyricClock,
+                            textWidthPx = rowTextWidthPx,
+                            distance = clampedDistance,
+                            fontScale = fontScale,
+                            hiddenAsFallen = lyricsGravityEnabled && activeIndex >= 0 && index < activeIndex,
+                            onClick = {
+                                if (!line.isCountdown && isLyricRowClickableWithinViewport(
+                                        rowTopY = placedScreenYs.getOrElse(index) { 0f },
+                                        rowHeightPx = measuredHeights.getOrElse(index) { 0 },
+                                        viewportHeightPx = viewportHeightPx,
+                                        bottomInsetPx = bottomInsetPx,
+                                    )
+                                ) {
+                                    isBrowsing = false
+                                    activeIndexWhenLineSelected = activeIndex
+                                    selectedLineAnimationComplete = false
+                                    isFollowingSelectedLine = true
+                                    selectedLineIndex = index
+                                    onSeekInteraction()
+                                    onSeek(line.startMs() ?: ((line.timestampSeconds ?: 0f) * 1_000).toLong())
+                                }
+                            },
                         )
-                        // 目标按实时前缀高度计算：翻译展开行高变化时目标随之移动，过渡不中断。
-                        start + (finalScreenY(index) - start) * progress
-                    } else {
-                        topInsetPx + top - baseScroll
                     }
-                    // 对唱行靠右：按实测宽度补左偏移，未分边的行仍在左侧。
-                    val x = insetPx + if (lines[index].alignEnd) (childWidth - placeable.width) else 0
-                    if (index in placedScreenYs.indices) placedScreenYs[index] = screenY
-                    placeable.place(x, screenY.roundToInt())
-                    top += heights[index]
+                },
+            ) { measurables, constraints ->
+                val insetPx = LyricsContentHorizontalInset.roundToPx()
+                val childWidth = (constraints.maxWidth - insetPx * 2).coerceAtLeast(0)
+                val heights = IntArray(measurables.size)
+                val placeables = measurables.mapIndexed { index, measurable ->
+                    measurable.measure(
+                        Constraints(maxWidth = childWidth, minHeight = 0, maxHeight = Constraints.Infinity),
+                    ).also { heights[index] = it.height }
+                }
+                heights.copyInto(measuredHeights, 0, 0, minOf(heights.size, measuredHeights.size))
+                val bottomSpacer = (constraints.maxHeight - rowBottomPaddingPx).coerceAtLeast(0)
+                val maxScroll = (heights.sum() + topInsetPx + bottomSpacer - constraints.maxHeight)
+                    .coerceAtLeast(0).toFloat()
+                val baseScroll = when (scrollMode) {
+                    LyricsScrollMode.Browse -> browseScroll
+                    LyricsScrollMode.Follow -> prefixTop(anchorIndex) - anchorScreenY
+                }.coerceIn(0f, maxScroll)
+                val launchScreenY = transitionLaunchScreenY
+                val chaseElapsedSec = transitionElapsedMs / 1_000f
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    var top = 0
+                    val visibleTop = -200f
+                    val visibleBottom = constraints.maxHeight + 200f
+                    placeables.forEachIndexed { index, placeable ->
+                        val screenY = if (transitioning && launchScreenY != null) {
+                            val start = launchScreenY.getOrElse(index) { topInsetPx + top - baseScroll }
+                            val distance = (index - transitionIndex).coerceAtLeast(0)
+                            val progress = springStepResponse(
+                                chaseStiffness(transitionStiffness, distance),
+                                chaseElapsedSec,
+                            )
+                            start + (finalScreenY(index) - start) * progress
+                        } else {
+                            topInsetPx + top - baseScroll
+                        }
+                        if (index in placedScreenYs.indices) placedScreenYs[index] = screenY
+                        if (screenY + heights[index] >= visibleTop && screenY <= visibleBottom) {
+                            val x = insetPx + if (lines[index].alignEnd) (childWidth - placeable.width) else 0
+                            placeable.place(x, screenY.roundToInt())
+                        }
+                        top += heights[index]
+                    }
                 }
             }
-        }
         }
         if (lyricsGravityEnabled) {
-            val colors = LocalTuneColors.current
-            val blockBgColor = colors.glassElevated.copy(alpha = 0.78f)
-            val blockBorderColor = colors.borderGlass
-            val blockTextColor = colors.onPrimary.copy(alpha = 0.92f)
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                @Suppress("UNUSED_EXPRESSION")
-                gravityRenderVersion
-                val blocks = gravitySolver.blocks
-                for (block in blocks) {
-                    val layout = gravityLayouts[block.id] ?: continue
-                    val cx = block.x + block.width / 2f
-                    val cy = block.y + block.height / 2f
-                    withTransform({
-                        rotate(degrees = block.angleDeg, pivot = Offset(cx, cy))
-                    }) {
-                        val radius = CornerRadius(14.dp.toPx(), 14.dp.toPx())
-                        drawRoundRect(
-                            color = blockBgColor,
-                            topLeft = Offset(block.x, block.y),
-                            size = Size(block.width, block.height),
-                            cornerRadius = radius,
-                        )
-                        drawRoundRect(
-                            color = blockBorderColor,
-                            topLeft = Offset(block.x, block.y),
-                            size = Size(block.width, block.height),
-                            cornerRadius = radius,
-                            style = Stroke(width = 0.8.dp.toPx()),
-                        )
-                        drawText(
-                            textLayoutResult = layout,
-                            color = blockTextColor,
-                            topLeft = Offset(
-                                block.x + pillPadHPx,
-                                block.y + (block.height - layout.size.height) / 2f,
-                            ),
-                        )
-                    }
-                }
-            }
+            LyricsGravityCanvasOverlay(state = gravityBridge)
         }
     }
 }
-
-@Composable
-private fun PlainLyricsList(
-    lines: List<PlayerLyricLine>,
-    modifier: Modifier,
-    translationVisible: Boolean,
-    bottomInsetPx: Float = 0f,
-    fullscreen: Boolean = false,
-    fontScale: Float = 1f,
-    onShowControls: () -> Unit = {},
-    onHideControls: () -> Unit = {},
-) {
-    val colors = LocalTuneColors.current
-    val reduceMotion = LocalReduceMotion.current
-    val density = LocalDensity.current
-    val directionGate = remember(density) { density.lyricsDirectionGate() }
-    val edgeRangePx = with(density) { 60.dp.toPx() }
-    val maskPaints = remember { VerticalMaskPaints() }
-    val edgeFadeStops = listOf(
-        0.00f to 0.00f,
-        0.20f to 0.15f,
-        0.45f to 0.40f,
-        0.70f to 0.75f,
-        1.00f to 1.00f,
-    )
-    val primaryBase = if (fullscreen) {
-        MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
-    } else {
-        MaterialTheme.typography.bodyLarge
-    }
-    val secondaryBase = if (fullscreen) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium
-    val primaryStyle = remember(primaryBase, fontScale) { primaryBase.scaledBy(fontScale) }
-    val secondaryStyle = remember(secondaryBase, fontScale) { secondaryBase.scaledBy(fontScale) }
-    val enter = if (reduceMotion) fadeIn(tween(0)) else fadeIn(tween(180)) + expandVertically(tween(220))
-    val exit = if (reduceMotion) fadeOut(tween(0)) else fadeOut(tween(140)) + shrinkVertically(tween(200))
-    Box(
-        modifier = modifier
-            .clipToBounds()
-            .lyricsOverlayDirections(
-                gate = directionGate,
-                onPullDown = onShowControls,
-                onPullUp = onHideControls,
-            )
-            .drawWithContent {
-                val cutoff = (size.height - bottomInsetPx).coerceIn(0f, size.height)
-                drawLyricsEdgeFade(
-                    bottomCutoff = cutoff,
-                    edgeRange = edgeRangePx,
-                    edgeFadeStops = edgeFadeStops,
-                    maskPaints = maskPaints,
-                ) {
-                    clipRect(top = 0f, bottom = cutoff) { this@drawWithContent.drawContent() }
-                }
-            },
-    ) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().testTag("plain_lyrics_list"),
-            contentPadding = PaddingValues(
-                start = LyricsContentHorizontalInset,
-                end = LyricsContentHorizontalInset,
-            ),
-        ) {
-            itemsIndexed(lines, key = { index, _ -> index }) { _, line ->
-                Column(Modifier.fillMaxWidth().padding(vertical = if (fullscreen) 12.dp else 8.dp)) {
-                    Text(text = line.primary, color = colors.onPrimary, style = primaryStyle)
-                    AnimatedVisibility(
-                        visible = translationVisible && line.secondary != null,
-                        enter = enter,
-                        exit = exit,
-                    ) {
-                        Text(
-                            text = line.secondary.orEmpty(),
-                            color = colors.foregroundSubtle,
-                            style = secondaryStyle,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LyricsEmptyState(modifier: Modifier) {
-    val colors = LocalTuneColors.current
-    Text(
-        text = stringResource(R.string.player_lyrics_not_available),
-        color = colors.foregroundSubtle,
-        style = MaterialTheme.typography.bodyLarge,
-        modifier = modifier.padding(top = 24.dp),
-    )
-}
-
-internal fun isLyricRowClickableWithinViewport(
-    rowTopY: Float,
-    rowHeightPx: Int,
-    viewportHeightPx: Int,
-    bottomInsetPx: Float,
-): Boolean {
-    if (rowHeightPx <= 0 || viewportHeightPx <= 0) return false
-    val cutoff = (viewportHeightPx.toFloat() - bottomInsetPx).coerceIn(0f, viewportHeightPx.toFloat())
-    val rowBottomY = rowTopY + rowHeightPx.toFloat()
-    return rowBottomY > 0f && rowTopY < cutoff
-}
-
-internal fun clampedFollowTargetScroll(
-    targetTopPx: Float,
-    focusScreenYPx: Float,
-    maxScrollPx: Float,
-): Float = (targetTopPx - focusScreenYPx).coerceIn(0f, maxScrollPx.coerceAtLeast(0f))
-
-internal fun clampedFollowFinalScreenY(
-    rowTopPx: Float,
-    targetTopPx: Float,
-    focusScreenYPx: Float,
-    maxScrollPx: Float,
-): Float = rowTopPx - clampedFollowTargetScroll(targetTopPx, focusScreenYPx, maxScrollPx)
-
-internal fun isLyricsFollowAnimationSettled(
-    elapsedMs: Float,
-    maxDurationMs: Float = 8_000f,
-    minDurationMs: Float = 120f,
-    anchorProgress: Float,
-    maxVisibleResidualPx: Float,
-    tolerancePx: Float = 0.35f,
-): Boolean {
-    if (elapsedMs >= maxDurationMs) return true
-    if (elapsedMs < minDurationMs) return false
-    return anchorProgress >= 0.999f && maxVisibleResidualPx <= tolerancePx
-}
-
-internal fun shouldSnapLyricsForForegroundReturn(
-    hasPendingReturn: Boolean,
-    nowElapsedMs: Long,
-    snapWindowUntilMs: Long,
-): Boolean = hasPendingReturn || (snapWindowUntilMs > 0L && nowElapsedMs <= snapWindowUntilMs)
-

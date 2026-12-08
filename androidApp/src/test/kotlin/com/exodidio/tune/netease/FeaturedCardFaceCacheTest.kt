@@ -23,7 +23,7 @@ class FeaturedCardFaceCacheTest {
     }
 
     @Test
-    fun `write then read keeps entries`() {
+    fun `write then read keeps entries without leaving temp files`() {
         val dir = createTempDir()
         try {
             val file = File(dir, "faces.json")
@@ -31,6 +31,28 @@ class FeaturedCardFaceCacheTest {
             writeFeaturedCardFaces(file, faces)
             assertTrue(file.isFile)
             assertEquals(faces, readFeaturedCardFaces(file))
+            assertEquals(listOf("faces.json"), dir.listFiles()?.map { it.name })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `concurrent atomic writes never corrupt or leak temp files`() {
+        val dir = createTempDir()
+        try {
+            val file = File(dir, "faces.json")
+            val threads = (1..6).map { idx ->
+                kotlin.concurrent.thread {
+                    repeat(15) { step ->
+                        writeFeaturedCardFaces(file, mapOf("k$idx" to "/tmp/$idx-$step.img"))
+                    }
+                }
+            }
+            threads.forEach { it.join(5_000) }
+            val loaded = readFeaturedCardFaces(file)
+            assertEquals(1, loaded.size)
+            assertEquals(listOf("faces.json"), dir.listFiles()?.map { it.name })
         } finally {
             dir.deleteRecursively()
         }

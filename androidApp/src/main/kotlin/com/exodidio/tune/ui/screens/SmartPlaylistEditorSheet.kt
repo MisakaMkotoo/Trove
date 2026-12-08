@@ -39,6 +39,7 @@ import com.exodidio.tune.library.SmartPlaylistEngine
 import com.exodidio.tune.library.SmartPlaylistField
 import com.exodidio.tune.library.SmartPlaylistMatchMode
 import com.exodidio.tune.library.SmartPlaylistOperator
+import com.exodidio.tune.library.SmartPlaylistPresets
 import com.exodidio.tune.library.SmartPlaylistRule
 import com.exodidio.tune.library.SmartPlaylistSortBy
 import com.exodidio.tune.library.SmartPlaylistSpec
@@ -106,7 +107,7 @@ internal fun SmartPlaylistEditorBottomSheet(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        SmartPlaylistEngine.presets.forEach { preset ->
+                        SmartPlaylistPresets.presets.forEach { preset ->
                             val presetTitle = stringResource(preset.titleRes)
                             SmartChip(
                                 label = presetTitle,

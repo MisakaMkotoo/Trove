@@ -4,8 +4,6 @@ import android.util.Log
 import com.exodidio.tune.net.TuneHttp
 import com.exodidio.tune.net.executeCancellable
 import kotlinx.coroutines.CancellationException
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -45,7 +43,7 @@ internal object NeteaseWireTransport {
         "Q1NKTQkBDAAMIEF4coQMHcb6TLA7AAAAciOiJ%2F%2FOO4VQ7m%2FLvLJ1pD9CIsJP5mfzI4SusB%2BaNScGLpThEYBcPxGzj0pL5hLdZ7LqB2UVULdYgc0%3D"
     private const val DESKTOP_CSRF = "40ab38f0a305fc4c7ff68e636bcf34aa"
     private val wnmcidAnchorMs: Long by lazy { System.currentTimeMillis() }
-    val json = Json { ignoreUnknownKeys = true }
+    val json = com.exodidio.tune.serialization.TuneJson.Lenient
 
     @Volatile
     var onLoginRequiredResponse: ((cookie: String?) -> Unit)? = null
@@ -135,12 +133,14 @@ internal object NeteaseWireTransport {
         connectTimeoutMs: Int = 10_000,
         readTimeoutMs: Int = 15_000,
         retry: Boolean = true,
-    ): JsonObject =
-        if (NeteaseWireConfig.mode == NeteaseWireMode.EapiAndroid) {
+    ): JsonObject {
+        NeteaseWireConfig.ensureInitialized()
+        return if (NeteaseWireConfig.mode == NeteaseWireMode.EapiAndroid) {
             requestInterfaceApi(path, form, cookie, connectTimeoutMs, readTimeoutMs, retry)
         } else {
             request(path, form, cookie, connectTimeoutMs, readTimeoutMs, retry)
         }
+    }
 
     /**
      * 对齐 MeiloX `api` 模式：直连 `https://interface.music.163.com/api/...`，
@@ -154,6 +154,7 @@ internal object NeteaseWireTransport {
         readTimeoutMs: Int = 15_000,
         retry: Boolean = true,
     ): JsonObject {
+        NeteaseWireConfig.ensureInitialized()
         val identity = deriveWireIdentity(NeteaseWireConfig.deviceId)
         val body = FormBody.Builder().apply {
             form.forEach { (key, value) -> add(key, value) }
@@ -217,6 +218,7 @@ internal object NeteaseWireTransport {
         readTimeoutMs: Int = 15_000,
         retry: Boolean = false,
     ): JsonObject {
+        NeteaseWireConfig.ensureInitialized()
         if (NeteaseWireConfig.mode == NeteaseWireMode.EapiAndroid) {
             return requestEapiJson(path, data, cookie, connectTimeoutMs, readTimeoutMs, retry).first
         }
@@ -232,6 +234,7 @@ internal object NeteaseWireTransport {
         retry: Boolean = true,
         base: String = BASE,
     ): Pair<JsonObject, List<String>> {
+        NeteaseWireConfig.ensureInitialized()
         // 激进模式：业务请求统一走官方 Android eapi；扫码登录仍保留原网页链路。
         if (NeteaseWireConfig.mode == NeteaseWireMode.EapiAndroid &&
             base == BASE &&
@@ -284,6 +287,7 @@ internal object NeteaseWireTransport {
         retry: Boolean = true,
         forceWeapi: Boolean = false,
     ): JsonObject {
+        NeteaseWireConfig.ensureInitialized()
         if (NeteaseWireConfig.mode == NeteaseWireMode.EapiAndroid && !forceWeapi) {
             return requestEapi(path, data, cookie, retry = retry).first
         }
@@ -605,21 +609,3 @@ internal fun Request.Builder.neteaseHeaders(
     if (!cookie.isNullOrBlank()) header("Cookie", cookie)
     return this
 }
-
-internal fun JsonObject.string(key: String): String =
-    (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
-
-internal fun JsonObject.stringOrNull(key: String): String? =
-    (this[key] as? JsonPrimitive)?.contentOrNull
-
-/** 首页块的标题字段有对象和字符串两种形态（{"title": "..."} / "..."）。 */
-internal fun JsonObject.titleText(key: String): String =
-    when (val element = this[key]) {
-        is JsonObject -> element.string("title").ifBlank { element.string("text") }
-        is JsonPrimitive -> element.contentOrNull.orEmpty()
-        else -> ""
-    }
-
-internal fun JsonElement.jsonObjectOrNull(): JsonObject? = this as? JsonObject
-
-internal fun JsonElement.jsonArrayOrNull(): JsonArray? = this as? JsonArray

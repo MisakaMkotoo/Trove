@@ -1,9 +1,8 @@
 package com.exodidio.tune.netease
 
 import android.content.Context
+import com.exodidio.tune.sync.writeTextAtomically
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -11,7 +10,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.Json
 
 /**
  * 首页「专属精选推荐」里两张固定卡片（每日推荐、私人雷达）上次的封面文件路径。
@@ -61,7 +59,7 @@ internal object FeaturedCardFaceCache {
     }
 }
 
-private val facesJson = Json { ignoreUnknownKeys = true }
+private val facesJson = com.exodidio.tune.serialization.TuneJson.Lenient
 
 internal fun parseFeaturedCardFaces(text: String?): Map<String, String> = runCatching {
     text?.takeIf { it.isNotBlank() }?.let { facesJson.decodeFromString<Map<String, String>>(it) } ?: emptyMap()
@@ -76,13 +74,6 @@ internal fun readFeaturedCardFaces(file: File): Map<String, String> =
 
 internal fun writeFeaturedCardFaces(file: File, faces: Map<String, String>) {
     runCatching {
-        val temp = File(file.parentFile, ".${file.name}.tmp")
-        temp.writeText(encodeFeaturedCardFaces(faces))
-        Files.move(
-            temp.toPath(),
-            file.toPath(),
-            StandardCopyOption.REPLACE_EXISTING,
-            StandardCopyOption.ATOMIC_MOVE,
-        )
+        file.writeTextAtomically(encodeFeaturedCardFaces(faces))
     }
 }

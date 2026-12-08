@@ -148,7 +148,32 @@ data class AutoSyncUnit(
     val text: String,
     val startMs: Long,
     val endMs: Long,
+    /** 同一 OpenJTalk token（日文）内的字符共享 groupId，输出时合并成一个词。 */
+    val groupId: Int? = null,
 )
+
+/**
+ * 把同一 groupId 的连续单元合并成一个词；groupId 为空或不同的单元保持原样。
+ * 用于日文：OpenJTalk 已给出词边界，避免“半个词被拆到下一词”的间隔合并问题。
+ */
+internal fun mergeAutoSyncUnitsByGroup(units: List<AutoSyncUnit>): List<AutoSyncUnit> {
+    if (units.size < 2) return units
+    val out = ArrayList<AutoSyncUnit>(units.size)
+    for (unit in units) {
+        val last = out.lastOrNull()
+        val group = unit.groupId
+        if (last != null && group != null && last.groupId == group) {
+            out[out.lastIndex] = last.copy(
+                text = last.text + unit.text,
+                startMs = minOf(last.startMs, unit.startMs),
+                endMs = maxOf(last.endMs, unit.endMs),
+            )
+        } else {
+            out += unit
+        }
+    }
+    return out
+}
 
 /** Generated word timing for a single source lyric line. */
 data class AutoSyncLineTiming(

@@ -62,14 +62,32 @@ internal fun PlaybackSettingsContent(
                         shortLabelRes = R.string.audio_quality_auto_short,
                     ),
                     SelectionOption(
+                        com.exodidio.tune.player.AudioQualityMode.Standard,
+                        R.string.download_quality_standard,
+                    ),
+                    SelectionOption(
                         com.exodidio.tune.player.AudioQualityMode.Mp3Only,
-                        R.string.audio_quality_mp3,
-                        shortLabelRes = R.string.audio_quality_mp3_short,
+                        R.string.download_quality_exhigh,
                     ),
                     SelectionOption(
                         com.exodidio.tune.player.AudioQualityMode.LosslessOnly,
-                        R.string.audio_quality_lossless,
-                        shortLabelRes = R.string.audio_quality_lossless_short,
+                        R.string.download_quality_lossless,
+                    ),
+                    SelectionOption(
+                        com.exodidio.tune.player.AudioQualityMode.HiResolution,
+                        R.string.download_quality_hires,
+                    ),
+                    SelectionOption(
+                        com.exodidio.tune.player.AudioQualityMode.HighDefinitionSurround,
+                        R.string.download_quality_jyeffect,
+                    ),
+                    SelectionOption(
+                        com.exodidio.tune.player.AudioQualityMode.ImmersiveSurround,
+                        R.string.download_quality_sky,
+                    ),
+                    SelectionOption(
+                        com.exodidio.tune.player.AudioQualityMode.UltraClearMaster,
+                        R.string.download_quality_jymaster,
                     ),
                 ),
                 selectedValue = audioQuality,

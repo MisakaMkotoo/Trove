@@ -233,6 +233,8 @@ data class MineData(
 /** “我的”页磁盘缓存：资料头、歌单列表、收藏专辑、关注歌手启动时先用缓存渲染。 */
 @Serializable
 internal data class MineCache(
+    /** 结构版本：字段变更时递增，旧文件解码忽略未知字段即可兼容。 */
+    val version: Int = 1,
     val created: List<DiscoverPlaylist> = emptyList(),
     val saved: List<DiscoverPlaylist> = emptyList(),
     val albums: List<MineAlbum> = emptyList(),

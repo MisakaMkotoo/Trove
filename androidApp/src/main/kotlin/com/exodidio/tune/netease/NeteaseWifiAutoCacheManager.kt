@@ -72,7 +72,11 @@ internal object NeteaseWifiAutoCacheManager {
     private const val HYDRATE_TIMEOUT_MS = 20_000L
     private const val DOWNLOAD_TIMEOUT_MS = 120_000L
 
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val fallbackScope: CoroutineScope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
+    @Volatile private var boundScope: CoroutineScope? = null
+    private val ioScope: CoroutineScope
+        get() = boundScope ?: fallbackScope
+    private var observerJob: kotlinx.coroutines.Job? = null
     private val _onUnmeteredWifi = MutableStateFlow(false)
     private val _status = MutableStateFlow(WifiAutoCacheStatus())
     val status: StateFlow<WifiAutoCacheStatus> = _status.asStateFlow()
@@ -82,67 +86,89 @@ internal object NeteaseWifiAutoCacheManager {
     private var defaultCallback: ConnectivityManager.NetworkCallback? = null
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
 
+    internal fun bindScope(scope: CoroutineScope) {
+        boundScope = scope
+    }
+
     fun initialize(context: Context) {
         val app = context.applicationContext
         appContext = app
-        if (initialized) {
-            refreshNetworkState(app)
-            return
-        }
         synchronized(this) {
             if (initialized) {
-                refreshNetworkState(app)
+                ioScope.launch { refreshNetworkState(app) }
                 return
             }
             initialized = true
-        }
-        registerNetworkCallbacks(app)
-        refreshNetworkState(app)
-        ioScope.launch {
-            combine(
-                _onUnmeteredWifi,
-                NeteaseRepository.wifiAutoCacheIds,
-            ) { wifi, ids -> wifi to ids }
-                .distinctUntilChanged()
-                .collectLatest { (wifi, ids) ->
-                    if (!wifi || ids.isEmpty()) {
-                        _status.value = WifiAutoCacheStatus(onUnmeteredWifi = wifi)
-                        return@collectLatest
+            observerJob?.cancel()
+            observerJob = ioScope.launch {
+                registerNetworkCallbacksIfNeeded(app)
+                refreshNetworkState(app)
+                combine(
+                    _onUnmeteredWifi,
+                    NeteaseRepository.wifiAutoCacheIds,
+                ) { wifi, ids -> wifi to ids }
+                    .distinctUntilChanged()
+                    .collectLatest { (wifi, ids) ->
+                        if (!wifi || ids.isEmpty()) {
+                            _status.value = WifiAutoCacheStatus(onUnmeteredWifi = wifi)
+                            return@collectLatest
+                        }
+                        delay(1_200L)
+                        runAutoCachePass(app, ids)
                     }
-                    delay(1_200L)
-                    runAutoCachePass(app, ids)
-                }
+            }
         }
+    }
+
+    fun shutdown(context: Context? = appContext) {
+        val app = context?.applicationContext
+        synchronized(this) {
+            initialized = false
+            observerJob?.cancel()
+            observerJob = null
+            val manager = app?.getSystemService(ConnectivityManager::class.java)
+            defaultCallback?.let { cb -> runCatching { manager?.unregisterNetworkCallback(cb) } }
+            defaultCallback = null
+            wifiCallback?.let { cb -> runCatching { manager?.unregisterNetworkCallback(cb) } }
+            wifiCallback = null
+        }
+        _status.value = WifiAutoCacheStatus(onUnmeteredWifi = _onUnmeteredWifi.value)
     }
 
     fun refreshNow(context: Context) {
         val app = context.applicationContext
         initialize(app)
-        refreshNetworkState(app)
+        ioScope.launch { refreshNetworkState(app) }
     }
 
-    private fun registerNetworkCallbacks(app: Context) {
+    private fun registerNetworkCallbacksIfNeeded(app: Context) {
         val manager = app.getSystemService(ConnectivityManager::class.java) ?: return
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = refreshNetworkState(app)
-            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) =
-                refreshNetworkState(app)
-            override fun onLost(network: Network) = refreshNetworkState(app)
+        synchronized(this) {
+            if (!initialized) return
+            if (defaultCallback == null) {
+                val callback = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) = refreshNetworkState(app)
+                    override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) =
+                        refreshNetworkState(app)
+                    override fun onLost(network: Network) = refreshNetworkState(app)
+                }
+                runCatching { manager.registerDefaultNetworkCallback(callback) }
+                    .onSuccess { defaultCallback = callback }
+            }
+            if (wifiCallback == null) {
+                val wifiReq = NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                    .build()
+                val wifiCb = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) = refreshNetworkState(app)
+                    override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) =
+                        refreshNetworkState(app)
+                    override fun onLost(network: Network) = refreshNetworkState(app)
+                }
+                runCatching { manager.registerNetworkCallback(wifiReq, wifiCb) }
+                    .onSuccess { wifiCallback = wifiCb }
+            }
         }
-        runCatching { manager.registerDefaultNetworkCallback(callback) }
-            .onSuccess { defaultCallback = callback }
-
-        val wifiReq = NetworkRequest.Builder()
-            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
-            .build()
-        val wifiCb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = refreshNetworkState(app)
-            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) =
-                refreshNetworkState(app)
-            override fun onLost(network: Network) = refreshNetworkState(app)
-        }
-        runCatching { manager.registerNetworkCallback(wifiReq, wifiCb) }
-            .onSuccess { wifiCallback = wifiCb }
     }
 
     private fun refreshNetworkState(app: Context) {
@@ -191,8 +217,23 @@ internal object NeteaseWifiAutoCacheManager {
                 for (entry in pending) {
                     currentCoroutineContext().ensureActive()
                     if (!_onUnmeteredWifi.value || playlistId !in NeteaseRepository.wifiAutoCacheIds.value) break
-                    withTimeoutOrNull(DOWNLOAD_TIMEOUT_MS) {
-                        NeteaseRepository.ensureDownloaded(app, playlistId, entry.songId)
+                    val result = withTimeoutOrNull(DOWNLOAD_TIMEOUT_MS) {
+                        NeteaseRepository.ensureDownloaded(
+                            app,
+                            playlistId,
+                            entry.songId,
+                            requireForegroundService = false,
+                        )
+                    }
+                    if (result == null) {
+                        // 超时只取消等待，后台任务仍在写：显式取消，且不能计入已完成。
+                        NeteaseDownloadManager.cancel(entry.songId)
+                        Log.w(TAG, "Auto cache timeout song=${entry.songId} playlist=$playlistId")
+                        continue
+                    }
+                    if (result.isFailure) {
+                        Log.w(TAG, "Auto cache failed song=${entry.songId}: ${result.exceptionOrNull()?.message}")
+                        continue
                     }
                     completed += 1
                     _status.value = WifiAutoCacheStatus(
